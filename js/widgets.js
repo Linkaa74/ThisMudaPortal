@@ -463,9 +463,17 @@ async function submitLogin(form) {
       location.hash = targetUser.role === 'pic' ? '#/pic' : '#/klien'
       return
     }
-    if (sbRes && sbRes.error && /dinonaktifkan/i.test(sbRes.error)) {
-      return fail(sbRes.error)
+    if (sbRes && sbRes.error) {
+      const m = String(sbRes.error)
+      if (/dinonaktifkan/i.test(m)) return fail(m)
+      if (!IS_LOCAL_DEV) {
+        if (/invalid login credentials/i.test(m)) return fail('Email atau kata sandi salah.')
+        if (/email not confirmed/i.test(m)) return fail('Email belum dikonfirmasi. Konfirmasi akun di Supabase (Authentication > Users).')
+        return fail('Login gagal: ' + m)
+      }
     }
+  } else if (!IS_LOCAL_DEV && !(window.SBDB && typeof window.SBDB.hasClient === 'function' && window.SBDB.hasClient())) {
+    return fail('Koneksi ke Supabase belum aktif. Muat ulang halaman; jika tetap begini, periksa variabel SUPABASE_* di Vercel.')
   }
 
   // 3. Fallback akun lokal / whitelist internal & DEMO_USERS
@@ -744,4 +752,3 @@ drawHeader()
 drawFooter()
 applyLook()
 render()
-
