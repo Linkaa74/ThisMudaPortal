@@ -1,0 +1,29 @@
+# Supabase CLI config (local development: `supabase start`). Production settings live in the dashboard (see SUPABASE_SETUP.md).
+project_id = "muda-group-portal"
+
+[api]
+enabled = true
+schemas = ["public", "storage"]
+max_rows = 1000
+
+[db]
+major_version = 15
+
+[realtime]
+enabled = true
+
+[storage]
+enabled = true
+file_size_limit = "50MiB"
+
+[auth]
+enabled = true
+site_url = "http://localhost:3000"
+additional_redirect_urls = ["http://localhost:3000/**", "https://localhost:3000/**"]
+jwt_expiry = 3600
+enable_refresh_token_rotation = true
+enable_signup = true
+
+[auth.email]
+enable_signup = true
+enable_confirmations = false

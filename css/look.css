@@ -1,0 +1,127 @@
+/* ==========================================================
+   Muda Group - tema aksen biru yang konsisten & utilitas tata letak
+   ========================================================== */
+
+:root {
+  --hero-1: #0b1f3a;
+  --hero-2: #0f3057;
+  --hero-3: #0f4c81;
+  --foot: #0b1f3a;
+}
+
+html[data-accent="laut"] {
+  --hero-1: #0c2b4d;
+  --hero-2: #124070;
+  --hero-3: #175896;
+  --foot: #0c2b4d;
+}
+
+html[data-accent="langit"] {
+  --hero-1: #0c3559;
+  --hero-2: #0f4c81;
+  --hero-3: #0284c7;
+  --foot: #0c3559;
+}
+
+.hero-surface {
+  position: relative;
+  background-color: var(--hero-1);
+  background-image:
+    radial-gradient(rgba(125, 211, 252, 0.14) 1px, transparent 1px),
+    radial-gradient(900px 440px at 84% 12%, rgba(56, 189, 248, 0.18), transparent 62%),
+    radial-gradient(640px 320px at 14% 88%, rgba(2, 132, 199, 0.18), transparent 64%),
+    linear-gradient(160deg, var(--hero-1) 0%, var(--hero-2) 56%, var(--hero-3) 100%);
+  background-size: 26px 26px, 100% 100%, 100% 100%, 100% 100%;
+}
+
+footer#footer {
+  background-color: var(--foot);
+}
+
+/* ---------- Anak perusahaan (Tentang Kami) ---------- */
+.sub-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1rem;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.sub-card {
+  min-height: 100%;
+}
+
+.sub-mark {
+  height: 2.75rem;
+  width: 100%;
+}
+
+.sub-logo {
+  max-height: 1.75rem;
+}
+
+.sub-text {
+  font-size: 1.125rem;
+  line-height: 1.4rem;
+}
+
+@media (min-width: 640px) {
+  .sub-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .sub-grid > .sub-card {
+    grid-column: span 2;
+  }
+  .sub-grid > .sub-card:nth-child(4) {
+    grid-column: 1 / span 3;
+  }
+  .sub-grid > .sub-card:nth-child(5) {
+    grid-column: 4 / span 3;
+  }
+}
+
+/* ---------- Logo Beerdy (tanpa background kotak, tinta navy di atas kartu terang) ---------- */
+.beerdy-badge {
+  position: relative;
+  display: inline-block;
+  width: 7.25rem;
+  height: 2.25rem;
+  overflow: hidden;
+  background-color: transparent;
+  flex-shrink: 0;
+}
+
+.beerdy-badge--sm {
+  width: 6.25rem;
+  height: 2rem;
+}
+
+.beerdy-badge--co {
+  width: 5.5rem;
+  height: 2.5rem;
+}
+
+.beerdy-badge img {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 152px;
+  height: 152px;
+  max-width: none;
+  object-fit: contain;
+  transform: translate(-51.5%, -51.6%);
+  filter: brightness(0) saturate(100%) invert(12%) sepia(38%) saturate(2200%) hue-rotate(192deg) brightness(92%) contrast(98%);
+  pointer-events: none;
+}
+
+.beerdy-badge--sm img {
+  width: 128px;
+  height: 128px;
+}
+
+.beerdy-badge--co img {
+  width: 108px;
+  height: 108px;
+}
+
