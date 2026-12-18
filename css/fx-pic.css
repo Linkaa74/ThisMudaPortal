@@ -1,0 +1,47 @@
+/* fx-pic.css — scrollbar halus, transisi panel & slide. Hanya memakai token warna yang sudah ada. */
+
+/* ===== Scrollbar: tipis, membulat, mengikuti warna teks (tidak ada warna baru) ===== */
+html:has(body.tp-mode) { scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, currentColor 32%, transparent) transparent; }
+#tp-side, .tp-scroll, .tp-table-wrap, .tp-cal-scroll, .tp-help-body, .tp-chat-stream, .mg-ai-panel .tp-help-body {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, currentColor 30%, transparent) transparent;
+  overscroll-behavior: contain;          /* scroll di menu/panel tidak "menembus" ke halaman */
+  -webkit-overflow-scrolling: touch;
+}
+:is(html:has(body.tp-mode), #tp-side, .tp-scroll, .tp-table-wrap, .tp-cal-scroll, .tp-help-body, .tp-chat-stream)::-webkit-scrollbar { width: 10px; height: 10px; }
+:is(html:has(body.tp-mode), #tp-side, .tp-scroll, .tp-table-wrap, .tp-cal-scroll, .tp-help-body, .tp-chat-stream)::-webkit-scrollbar-track { background: transparent; }
+:is(html:has(body.tp-mode), #tp-side, .tp-scroll, .tp-table-wrap, .tp-cal-scroll, .tp-help-body, .tp-chat-stream)::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, currentColor 28%, transparent);
+  border: 3px solid transparent; background-clip: padding-box; border-radius: 9999px;
+  transition: background-color .2s;
+}
+:is(html:has(body.tp-mode), #tp-side, .tp-scroll, .tp-table-wrap, .tp-cal-scroll, .tp-help-body, .tp-chat-stream)::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, currentColor 48%, transparent); background-clip: padding-box; }
+
+/* ===== Menu samping: hover & fokus yang lebih hidup ===== */
+.tp-nav-item { transition: background-color .22s ease, color .22s ease, transform .28s cubic-bezier(.22,1,.36,1), box-shadow .22s ease; }
+.tp-nav-item:hover { transform: translateX(3px); }
+.tp-nav-item:active { transform: translateX(1px) scale(.985); }
+
+/* ===== Panel: masuk halus saat pindah menu (diputar oleh fx-pic.js) ===== */
+@keyframes fxPanelIn { from { opacity: 0; transform: translateY(14px); filter: blur(5px); } to { opacity: 1; transform: none; filter: none; } }
+@keyframes fxNavPop  { from { opacity: .4; transform: translateX(-8px); } to { opacity: 1; transform: none; } }
+.fx-enter > * { animation: fxPanelIn .5s cubic-bezier(.22,1,.36,1) both; animation-delay: calc(var(--i, 0) * 45ms); }
+.fx-nav-in [aria-selected="true"] { animation: fxNavPop .4s cubic-bezier(.22,1,.36,1) both; }
+
+/* ===== Slide: masuk dari sisi yang sesuai arah (maju/mundur) ===== */
+@keyframes fxSlideNext { from { opacity: 0; transform: translateX(34px) scale(.985); filter: blur(5px); } to { opacity: 1; transform: none; filter: none; } }
+@keyframes fxSlidePrev { from { opacity: 0; transform: translateX(-34px) scale(.985); filter: blur(5px); } to { opacity: 1; transform: none; filter: none; } }
+#ups-stage img[alt^="Slide "], .tp-slider .tp-slide-card { animation: fxSlideNext .55s cubic-bezier(.22,1,.36,1) both; will-change: transform, opacity; }
+html[data-fx-dir="prev"] #ups-stage img[alt^="Slide "], html[data-fx-dir="prev"] .tp-slider .tp-slide-card { animation-name: fxSlidePrev; }
+.tp-slider-count { transition: opacity .2s; }
+
+/* Carousel postingan: geser halus & berhenti rapi di setiap slide */
+[data-post-track], .post-track { scroll-behavior: smooth; scroll-snap-type: x mandatory; }
+[data-post-track] > *, .post-track > * { scroll-snap-align: start; }
+
+/* ===== Hormati preferensi gerak ===== */
+@media (prefers-reduced-motion: reduce) {
+  .fx-enter > *, .fx-nav-in [aria-selected="true"], #ups-stage img[alt^="Slide "], .tp-slider .tp-slide-card { animation: none !important; }
+  .tp-nav-item:hover { transform: none; }
+}
+#tp-root[data-motion="kurang"] .fx-enter > *, #tp-root[data-motion="kurang"] .fx-nav-in [aria-selected="true"] { animation: none !important; }
