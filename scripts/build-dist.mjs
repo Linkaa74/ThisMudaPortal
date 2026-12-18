@@ -15,4 +15,12 @@ for (const item of ALLOW) {
   if (!existsSync(from)) { console.warn(`[build-dist] skip (missing): ${item}`); continue }
   cpSync(from, resolve(out, item), { recursive: true })
 }
+// Browser copy of supabase-js. Served as a STATIC file so it never depends on a serverless function tracing node_modules.
+const umd = resolve(root, 'node_modules/@supabase/supabase-js/dist/umd/supabase.js')
+if (!existsSync(umd)) {
+  console.error('[build-dist] ERROR: supabase-js UMD bundle not found. Run `npm ci` first.')
+  process.exit(1)
+}
+mkdirSync(resolve(out, 'vendor'), { recursive: true })
+cpSync(umd, resolve(out, 'vendor/supabase-js.js'))
 console.log(`[build-dist] dist/ ready: ${ALLOW.join(', ')}`)
