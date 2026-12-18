@@ -8,7 +8,7 @@
   "functions": {
     "api/index.js": {
       "maxDuration": 30,
-      "includeFiles": "{js/portal-schema.js,templates/**}"
+      "includeFiles": "{js/portal-schema.js,templates/**,node_modules/@supabase/supabase-js/dist/umd/supabase.js}"
     }
   },
   "rewrites": [
