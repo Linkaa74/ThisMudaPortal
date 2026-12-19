@@ -32,6 +32,16 @@
   var _pollTimer = null;
   var _pagehideBound = false;
   var _isApplyingRemote = false;
+  /* --- Sinkronisasi simpan: antrean, percobaan ulang, dan perlindungan dari penimpaan --- */
+  var _pendingScopes = {};     // jenis data yang menunggu dikirim ('tp' / 'ext' / 'all')
+  var _pushBusy = 0;           // jumlah pengiriman yang sedang berjalan
+  var _pushRetry = 0;
+  var _retryTimer = null;
+  var _deferredTopic = '';     // penarikan data yang ditunda sampai simpanan selesai
+  var _lastPushed = { tp: {}, ext: {} };   // tanda tangan JSON per kunci yang sudah terkirim ke server
+  var _lastPushError = null;
+  var _lastFailToast = 0;
+  var _lastWsSig = '';
   var _sse = null;
   var _bc = typeof BroadcastChannel === 'function' ? new BroadcastChannel('muda-portal-rt') : null;
   var _lastSeenVersion = 0;
@@ -74,6 +84,19 @@
 
   function hasValidKey(key) {
     return Boolean(key && typeof key === 'string' && key.indexOf('TEMPEL_') === -1 && key.length > 20);
+  }
+
+  /* True selama ada perubahan lokal yang belum aman di server. Selama itu, data dari server TIDAK boleh menimpa layar. */
+  function hasUnsavedLocal() {
+    return _pushBusy > 0 || _retryTimer !== null || Object.keys(_pendingScopes).length > 0;
+  }
+  function notifySaveFailed(reason) {
+    var now = Date.now();
+    if (now - _lastFailToast < 15000) return;
+    _lastFailToast = now;
+    try {
+      if (typeof window.toast === 'function') window.toast('Gagal menyimpan ke server' + (reason ? ' (' + reason + ')' : '') + '. Data tetap ada di perangkat ini dan akan dicoba lagi otomatis.');
+    } catch (e) { /* ignore */ }
   }
 
   function isUiBusyForReload() {
@@ -202,6 +225,7 @@
     _rtResumeBound = true;
     window.addEventListener('online', function () { queueRealtimeReload('online'); });
     document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden' && Object.keys(_pendingScopes).length) flushSync();   // jangan tunggu timer saat tab ditutup
       if (document.visibilityState === 'visible') queueRealtimeReload('resume');
     });
   }
@@ -434,6 +458,7 @@
         .in('id', ['workspace_tp', 'workspace_ext']);
 
       if (!res.error && Array.isArray(res.data)) {
+        if (hasUnsavedLocal()) { _deferredTopic = 'cloud'; return false; } /* jangan timpa perubahan lokal yang belum terkirim */
         _isApplyingRemote = true;
         try {
           res.data.forEach(function (row) {
@@ -752,6 +777,7 @@
       var nextExtStr = changedExt ? JSON.stringify(extLocal) : prevExtStr;
       var hasDiff = (changedTp && nextTpStr !== prevTpStr) || (changedExt && nextExtStr !== prevExtStr);
 
+      if (hasUnsavedLocal()) { _deferredTopic = 'cloud'; return false; } /* jangan timpa perubahan lokal yang belum terkirim */
       _isApplyingRemote = true;
       try {
         if (changedTp && nextTpStr !== prevTpStr) localStorage.setItem('muda_tp_v5', nextTpStr);
@@ -1093,11 +1119,13 @@
   }
 
   async function syncSharedFromServer(topic) {
+    if (hasUnsavedLocal()) { _deferredTopic = topic || 'portal_sync'; return false; }
     try {
       var res = await fetch('/api/portal-sync', { cache: 'no-store', headers: buildAuthHeaders() });
       if (!res.ok) return false;
       var data = await res.json();
       if (!data || !data.ok) return false;
+      if (hasUnsavedLocal()) { _deferredTopic = topic || 'portal_sync'; return false; }   // simpan datang saat menunggu balasan
       if (data.version && Number(data.version) > _lastSeenVersion) {
         _lastSeenVersion = Number(data.version);
       }
@@ -1113,6 +1141,7 @@
         ['scheduledPosts', 'postMetrics', 'liveSessions', 'kolCampaigns', 'designAssets', 'materials', 'incidentTickets', 'uploads', 'brandFollowers', 'appUsers', 'systemConfigs'].forEach(function (k) {
           if (data.tpShared[k] !== undefined) {
             tpLocal[k] = data.tpShared[k];
+            _lastPushed.tp[k] = JSON.stringify(data.tpShared[k]);
             changedTp = true;
           }
         });
@@ -1127,6 +1156,7 @@
         ['clientProfiles', 'employees', 'suratList', 'pph21', 'clientSalaries', 'payments', 'data'].forEach(function (k) {
           if (data.extShared[k] !== undefined) {
             extLocal[k] = data.extShared[k];
+            _lastPushed.ext[k] = JSON.stringify(data.extShared[k]);
             changedExt = true;
           }
         });
@@ -1380,7 +1410,7 @@
   async function pushSharedToServer(scope) {
     try {
       var hdrs = buildAuthHeaders();
-      if (!hdrs['X-Portal-User'] && !hdrs.Authorization) return false;
+      if (!hdrs['X-Portal-User'] && !hdrs.Authorization) return null;   // belum login: bukan kegagalan
       var payload = { scope: scope || 'all' };
       if (!scope || scope === 'tp') {
         var tp = safeParseStorage('muda_tp_v5');
@@ -1417,27 +1447,90 @@
           };
         }
       }
-      await fetch('/api/portal-sync', {
+      /* Kirim hanya kunci yang berubah sejak pengiriman sukses terakhir (hemat data, tidak lag). */
+      var pend = { tp: {}, ext: {} };
+      ['tp', 'ext'].forEach(function (g) {
+        if (!payload[g]) return;
+        Object.keys(payload[g]).forEach(function (k) {
+          var sg = JSON.stringify(payload[g][k]);
+          if (sg === undefined || _lastPushed[g][k] === sg) delete payload[g][k];
+          else pend[g][k] = sg;
+        });
+        if (!Object.keys(payload[g]).length) delete payload[g];
+      });
+      if (!payload.tp && !payload.ext) return true;
+      var res = await fetch('/api/portal-sync', {
         method: 'POST',
         headers: Object.assign({ 'Content-Type': 'application/json' }, hdrs),
         body: JSON.stringify(payload)
       });
+      if (!res.ok) {
+        _lastPushError = { status: res.status };
+        return false;
+      }
+      _lastPushError = null;
+      Object.keys(pend.tp).forEach(function (k) { _lastPushed.tp[k] = pend.tp[k]; });
+      Object.keys(pend.ext).forEach(function (k) { _lastPushed.ext[k] = pend.ext[k]; });
       broadcastLocalTab(scope || 'portal');
       return true;
     } catch (e) {
+      _lastPushError = { status: 0 };
       return false;
     }
   }
 
   function queueSync(scope) {
     if (_isApplyingRemote) return;
+    _pendingScopes[scope || 'all'] = true;       // gabungkan, jangan buang scope sebelumnya
     clearTimeout(_syncTimer);
-    _syncTimer = setTimeout(function () {
+    _syncTimer = setTimeout(flushSync, 450);
+  }
+
+  async function flushSync() {
+    clearTimeout(_syncTimer);
+    _syncTimer = null;
+    var scopes = Object.keys(_pendingScopes);
+    if (!scopes.length) return true;
+    _pendingScopes = {};
+    var scope = (scopes.length > 1 || scopes[0] === 'all') ? undefined : scopes[0];
+    _pushBusy++;
+    var ok = false;
+    try {
+      var jobs = [];
       if (state.client && state.user) {
-        pushWorkspaceToCloud(scope);
+        var sig = (localStorage.getItem('muda_tp_v5') || '') + '|' + (localStorage.getItem('muda_ext_v1') || '');
+        if (sig !== _lastWsSig) {
+          jobs.push(pushWorkspaceToCloud(scope).then(function (r) { if (r !== false) _lastWsSig = sig; return r; }));
+        }
       }
-      pushSharedToServer(scope);
-    }, 550);
+      jobs.push(pushSharedToServer(scope));
+      var results = await Promise.all(jobs.map(function (j) { return Promise.resolve(j).catch(function () { return false; }); }));
+      ok = results.every(function (r) { return r !== false; });
+    } finally {
+      _pushBusy--;
+    }
+    if (ok) {
+      _pushRetry = 0;
+    } else {
+      var st = _lastPushError && _lastPushError.status;
+      var retryable = !(st >= 400 && st < 500 && st !== 401 && st !== 403 && st !== 408 && st !== 429);
+      if (retryable) {
+        scopes.forEach(function (sc) { _pendingScopes[sc] = true; });   // simpan kembali, jangan hilang
+        _pushRetry++;
+        if (_pushRetry === 3) notifySaveFailed(st ? 'kode ' + st : 'jaringan');
+        clearTimeout(_retryTimer);
+        _retryTimer = setTimeout(function () { _retryTimer = null; flushSync(); }, Math.min(30000, 1000 * Math.pow(2, _pushRetry)));
+      } else {
+        _pushRetry = 0;
+        notifySaveFailed(st === 413 ? 'data terlalu besar, kode 413' : 'kode ' + st);
+      }
+    }
+    if (!hasUnsavedLocal() && _deferredTopic) {      // simpanan selesai -> baru tarik data terbaru dari server
+      var t = _deferredTopic;
+      _deferredTopic = '';
+      queueRealtimeReload(t);
+    }
+    return ok;
   }
 
   async function uploadMediaToBucket(file, folder) {
@@ -2179,6 +2272,8 @@
     fetchPlannerFeedback: fetchPlannerFeedback,
     submitPlannerFeedback: submitPlannerFeedback,
     getAccessToken: function () { return state.accessToken; },
+    flushNow: flushSync,
+    hasUnsaved: hasUnsavedLocal,
     getProviderToken: function () { return state.providerToken; },
     hasClient: function () { return Boolean(state.client); }
   };
