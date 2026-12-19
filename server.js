@@ -10,6 +10,22 @@ const PortalSchema = require('./js/portal-schema.js');
 
 const app = express();
 
+/* Serialize mutating /api calls within one instance. The hydrate -> read -> merge -> persist cycle of server_state
+   must not interleave, otherwise two quick saves read the same old snapshot and the later one erases the earlier. */
+let mutationChain = Promise.resolve();
+app.use('/api', (req, res, next) => {
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) || /^\/uploads/.test(req.path)) return next();
+  const prev = mutationChain;
+  let release;
+  mutationChain = new Promise((r) => { release = r; });
+  let done = false;
+  const finish = () => { if (done) return; done = true; clearTimeout(timer); release(); };
+  const timer = setTimeout(finish, 25000);   // safety valve: never block the queue forever
+  res.on('finish', finish);
+  res.on('close', finish);
+  prev.then(() => { if (!res.destroyed && !res.writableEnded) next(); else finish(); });
+});
+
 app.use('/api', async (req, res, next) => {
   if (/^\/(health|supabase-config|front-config|events|inquiries|uploads)/.test(req.path)) return next();
   await stateHydrate();
