@@ -3,6 +3,38 @@
 const $ = (s, r = document) => r.querySelector(s)
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s))
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+const safeNavHref = (raw, fallback = '#kontak') => {
+  const s = String(raw || '').trim()
+  if (!s || /[\r\n\0]/.test(s)) return fallback
+  if (s.startsWith('#') || (s.startsWith('/') && !s.startsWith('//'))) return s
+  try {
+    const u = new URL(s)
+    if (['http:', 'https:', 'mailto:', 'tel:'].includes(u.protocol)) return u.href
+  } catch { /* ignore invalid URL */ }
+  return fallback
+}
+const safeSigSrc = (raw) => {
+  const s = String(raw || '').trim()
+  if (!s || /\s/.test(s)) return ''
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(s)) return s
+  if (/^(\/uploads\/|\/src\/assets\/|\/public\/assets\/|images\/)[a-zA-Z0-9._\-\/]+$/i.test(s)) return s
+  try {
+    const u = new URL(s)
+    if (u.protocol === 'http:' || u.protocol === 'https:') return u.href
+  } catch { /* ignore invalid URL */ }
+  return ''
+}
+if (typeof document !== 'undefined' && !window.__mgFallbackImgBound) {
+  window.__mgFallbackImgBound = true
+  document.addEventListener('error', (e) => {
+    const el = e && e.target
+    if (!el || el.tagName !== 'IMG') return
+    const fb = el.getAttribute('data-fallback-src')
+    if (!fb || el.dataset.fallbackApplied === '1') return
+    el.dataset.fallbackApplied = '1'
+    el.src = fb
+  }, true)
+}
 const A = (f) => `images/${f}`
 const brand = { name: 'Muda Group', logo: A('brand/logo-muda-group.png') }
 
@@ -33,7 +65,7 @@ const logo = (onDark = false, href = '#beranda', name = brand.name) => {
   const altName = (ds && ds.company_name) ? ds.company_name : name
   return `
   <a href="${href}" class="inline-flex shrink-0 items-center whitespace-nowrap rounded-xl focus-visible:outline-2 focus-visible:outline-offset-4 ${onDark ? 'bg-white px-3.5 py-2 shadow-sm' : ''}" aria-label="${esc(altName)}">
-    <img src="${esc(logoSrc)}" alt="${esc(altName)}" class="h-8 w-auto max-w-[160px] object-contain sm:h-9" onerror="this.src='${brand.logo}'" />
+    <img src="${esc(logoSrc)}" alt="${esc(altName)}" class="h-8 w-auto max-w-[160px] object-contain sm:h-9" data-fallback-src="${esc(brand.logo)}" />
   </a>`
 }
 

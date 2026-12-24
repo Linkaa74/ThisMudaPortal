@@ -763,8 +763,9 @@ function tpPanelKalender() {
     if (isGcal) {
       actList.push(tpBtn('gcal-edit', 'Ubah', 'Pencil', `data-id="${esc(s.gcalId)}"`))
       actList.push(tpBtn('gcal-delete', 'Hapus', 'Trash2', `data-id="${esc(s.gcalId)}"`, 'bad'))
-      if (s.htmlLink) {
-        actList.push(`<a class="tp-ib tp-ib--ghost" href="${esc(s.htmlLink)}" target="_blank" rel="noopener noreferrer">${ic('ExternalLink', 16)}<span>Buka di Google Calendar</span></a>`)
+      const safeHtmlLink = tpSafeUrl(s.htmlLink)
+      if (safeHtmlLink) {
+        actList.push(`<a class="tp-ib tp-ib--ghost" href="${esc(safeHtmlLink)}" target="_blank" rel="noopener noreferrer">${ic('ExternalLink', 16)}<span>Buka di Google Calendar</span></a>`)
       }
     } else if (isVisit) {
       if (tpNavVisible('visit')) actList.push(tpBtn('tab', 'Buka Kalender Visit', 'MapPin', 'data-id="visit"', 'ghost'))
@@ -799,8 +800,9 @@ function tpPanelKalender() {
     }
     if (['scheduledPosts', 'liveSessions', 'postMetrics', 'kolCampaigns'].includes(s._col)) {
       actList.push(tpBtn('gcal-push-one', s.gcalEventId ? 'Update di Google Calendar' : 'Kirim ke Google Calendar', 'Calendar', `data-col="${s._col}" data-id="${esc(s.id)}"`, 'ghost'))
-      if (s.gcalLink) {
-        actList.push(`<a class="tp-ib tp-ib--ghost" href="${esc(s.gcalLink)}" target="_blank" rel="noopener noreferrer">${ic('ExternalLink', 16)}<span>Lihat di Google Calendar</span></a>`)
+      const safeGcalLink = tpSafeUrl(s.gcalLink)
+      if (safeGcalLink) {
+        actList.push(`<a class="tp-ib tp-ib--ghost" href="${esc(safeGcalLink)}" target="_blank" rel="noopener noreferrer">${ic('ExternalLink', 16)}<span>Lihat di Google Calendar</span></a>`)
       }
     }
     if (canDrag) {
@@ -1996,8 +1998,9 @@ function tpInvoiceHtml(job, months, opt = {}) {
   const recipient = (opt.recipient || '').trim() || 'Direksi & Manajemen PT Muda Utama Teknologi / Klien'
   const activeSig = opt.signature !== undefined ? opt.signature : tpResolveActiveSignature(opt.signatureId || '__auto__')
   const signer = (opt.signer || '').trim() || (activeSig && activeSig.signer_name) || (job === 'all' ? 'Direktur Utama' : TP_JOB_LABEL[job])
-  const sigImgHtml = activeSig && activeSig.signature_data_url
-    ? `<img class="inv-sig-img" src="${esc(activeSig.signature_data_url)}" alt="TTD ${esc(signer)}">`
+  const safeActiveSigUrl = activeSig && activeSig.signature_data_url ? safeSigSrc(activeSig.signature_data_url) : ''
+  const sigImgHtml = safeActiveSigUrl
+    ? `<img class="inv-sig-img" src="${esc(safeActiveSigUrl)}" alt="TTD ${esc(signer)}">`
     : ''
   const totalRows = secs.reduce((s, x) => s + x.rows.length, 0)
   const sumSec = (title, field) => {
@@ -2091,9 +2094,10 @@ async function tpDownloadPdf(payload, fallbackName, btnEl) {
     btnEl.innerHTML = `${ic('Loader2', 16, 'animate-spin')} Menyiapkan PDF...`
   }
   try {
+    const hdrs = Object.assign({ 'Content-Type': 'application/json' }, window.SBDB && typeof window.SBDB.buildAuthHeaders === 'function' ? window.SBDB.buildAuthHeaders() : {})
     const res = await fetch('/api/report-pdf', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: hdrs,
       body: JSON.stringify(payload),
     })
     if (!res.ok) {
@@ -2176,7 +2180,8 @@ function tpReportPdfPayload(st) {
 function tpTemplateRenderHtml(tpl, vals, sigId) {
   const baseHtml = tpl.doc(vals)
   const activeSig = tpResolveActiveSignature(sigId !== undefined ? sigId : (TP_UI.tplSigId || '__auto__'))
-  if (!activeSig || !activeSig.signature_data_url) return baseHtml
+  const safeTplSigUrl = activeSig && activeSig.signature_data_url ? safeSigSrc(activeSig.signature_data_url) : ''
+  if (!safeTplSigUrl) return baseHtml
   const wrap = document.createElement('div')
   wrap.innerHTML = baseHtml
   const signBoxes = [...wrap.querySelectorAll('.tpl-sign > div')]
@@ -2184,7 +2189,7 @@ function tpTemplateRenderHtml(tpl, vals, sigId) {
   if (targetBox) {
     const img = document.createElement('img')
     img.className = 'inv-sig-img'
-    img.src = activeSig.signature_data_url
+    img.src = safeTplSigUrl
     img.alt = 'TTD Digital'
     const line = targetBox.querySelector('.tpl-line')
     if (line) targetBox.insertBefore(img, line)
@@ -2192,7 +2197,7 @@ function tpTemplateRenderHtml(tpl, vals, sigId) {
   } else {
     const extra = document.createElement('div')
     extra.className = 'tpl-sign'
-    extra.innerHTML = `<div><img class="inv-sig-img" src="${esc(activeSig.signature_data_url)}" alt="TTD Digital"><div class="tpl-line"></div><p>${esc(activeSig.signer_name || 'Penanda Tangan')}</p></div>`
+    extra.innerHTML = `<div><img class="inv-sig-img" src="${esc(safeTplSigUrl)}" alt="TTD Digital"><div class="tpl-line"></div><p>${esc(activeSig.signer_name || 'Penanda Tangan')}</p></div>`
     wrap.appendChild(extra)
   }
   return wrap.innerHTML
@@ -2610,6 +2615,7 @@ function tpPanelCustomSub(tabId) {
   const cfg = typeof tpEnsureSysCfg === 'function' ? tpEnsureSysCfg() : (TP && TP.systemConfigs) || {}
   const sub = Array.isArray(cfg.customSubmenus) ? cfg.customSubmenus.find((s) => s && s.id === tabId) : null
   if (!sub) return tpEmpty('Halaman atau sub-menu belum tersedia.')
+  const safeSubUrl = sub.url ? tpSafeUrl(sub.url) : ''
   return `
   <section class="tp-card">
     <div class="tp-head">
@@ -2617,7 +2623,7 @@ function tpPanelCustomSub(tabId) {
         <h2 class="tp-h2">${esc(sub.label)}</h2>
         <p class="tp-sub">Sub-menu dinamis yang dikonfigurasi melalui pengaturan sistem (<code>system_configs</code>).</p>
       </div>
-      ${sub.url ? `<a class="tp-btn tp-btn--primary tp-btn--sm" href="${esc(sub.url)}" target="_blank" rel="noopener noreferrer">${ic('ExternalLink', 16)} Buka Tautan Referensi</a>` : ''}
+      ${safeSubUrl ? `<a class="tp-btn tp-btn--primary tp-btn--sm" href="${esc(safeSubUrl)}" target="_blank" rel="noopener noreferrer">${ic('ExternalLink', 16)} Buka Tautan Referensi</a>` : ''}
     </div>
     <div class="tp-note" style="margin-top:.85rem">
       <p>${esc(sub.note || 'Belum ada keterangan tambahan pada sub-menu ini.')}</p>
@@ -2687,6 +2693,7 @@ function tpPanelAdmin() {
 
   const expRows = exp.map((a) => {
     const ageDays = Math.max(365, Math.floor((Date.now() - Date.parse(a.created_at || a.at || '')) / 86400000))
+    const safeExpHref = typeof tpSafeMediaHref === 'function' ? tpSafeMediaHref(a.hd_file_url || a.mediaUrl || '') : safeSigSrc(a.hd_file_url || a.mediaUrl || '')
     return `
     <div class="tp-cfg-row">
       <div>
@@ -2694,7 +2701,7 @@ function tpPanelAdmin() {
         <p class="tp-hint" style="margin:.15rem 0 0">${esc(a.brand || 'Semua klien')} · ${esc(a.fileName || '')} · Usia ${tpNum(ageDays)} hari (${esc(String(a.created_at || '').slice(0, 10))})</p>
       </div>
       <div class="tp-row-actions">
-        ${a.hd_file_url || a.mediaUrl ? `<a class="tp-ib tp-ib--ghost" href="${esc(a.hd_file_url || a.mediaUrl)}" target="_blank" rel="noopener noreferrer">${ic('Download', 14)}<span>Download HD</span></a>` : ''}
+        ${safeExpHref ? `<a class="tp-ib tp-ib--ghost" href="${esc(safeExpHref)}" target="_blank" rel="noopener noreferrer">${ic('Download', 14)}<span>Download HD</span></a>` : ''}
         <button type="button" class="tp-ib tp-ib--ok" data-tp-act="annual-approve-one" data-id="${esc(a.id)}">${ic('Check', 14)}<span>ACC &amp; Hapus Permanen</span></button>
       </div>
     </div>`
@@ -2797,7 +2804,7 @@ function tpPanelAdmin() {
           <span id="fc-heroThumb-status" class="tp-hint"></span>
         </div>
         <div class="tp-field"><label for="fc-about-thumb">Thumbnail Seksi Tentang (URL / Unggah)</label>
-          <input id="fc-about-thumb" name="aboutThumb" class="tp-input" value="${esc(fCfg.aboutThumb || '/src/assets/images/about_creative_team_1796360889479.jpg')}" placeholder="/src/assets/images/about_creative_team_1796360889479.jpg atau https://...">
+          <input id="fc-about-thumb" name="aboutThumb" class="tp-input" value="${esc(fCfg.aboutThumb || '/src/assets/images/about_creative_team_1796360889479.webp')}" placeholder="/src/assets/images/about_creative_team_1796360889479.webp atau https://...">
           <div style="display:flex;gap:.5rem;align-items:center;margin-top:.35rem;flex-wrap:wrap">
             <label class="tp-btn tp-btn--ghost tp-btn--sm" style="cursor:pointer">${ic('FileUp', 15)} Unggah Thumbnail Tentang<input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" data-tp-front-img="aboutThumb" style="display:none"></label>
             <button type="button" class="tp-btn tp-btn--ghost tp-btn--sm" data-tp-act="front-img-reset" data-key="aboutThumb">Reset Bawaan</button>
@@ -3102,7 +3109,7 @@ function tpPanelValidasi() {
           </div>
           <p class="tp-hint" style="margin:.15rem 0 0">${esc(s.signer_name || 'Penandatangan')}${s.signer_role ? ' · ' + esc(s.signer_role) : ''}</p>
           <div class="tp-sig-lib-preview">
-            ${s.signature_data_url ? `<img src="${esc(s.signature_data_url)}" alt="${esc(s.label || 'TTD')}">` : '<span class="tp-hint">Kosong</span>'}
+            ${safeSigSrc(s.signature_data_url) ? `<img src="${esc(safeSigSrc(s.signature_data_url))}" alt="${esc(s.label || 'TTD')}">` : '<span class="tp-hint">Kosong</span>'}
           </div>
           <div class="tp-row-actions" style="max-width:none;justify-content:flex-start;flex-wrap:wrap">
             <button type="button" class="tp-ib tp-ib--ghost" data-tp-act="sig-lib-use" data-id="${esc(s.id)}">${ic('Pencil', 13)}<span>Pakai di Kanvas</span></button>
@@ -3177,9 +3184,9 @@ function tpPanelValidasi() {
               </div>
               ${tpChip(v.status === 'TERVALIDASI' ? 'ok' : 'warn', v.status === 'TERVALIDASI' ? 'ShieldCheck' : 'Clock', v.status || 'TERVALIDASI')}
             </div>
-            ${(v.signature_data_url || qrSvg) ? `<div class="tp-val-sig-box" style="display:flex;align-items:center;gap:.85rem;flex-wrap:wrap">
+            ${(safeSigSrc(v.signature_data_url) || qrSvg) ? `<div class="tp-val-sig-box" style="display:flex;align-items:center;gap:.85rem;flex-wrap:wrap">
               ${qrSvg ? `<div class="tp-sig-qr" style="border:0;padding:0;background:transparent">${qrSvg}</div>` : ''}
-              ${v.signature_data_url ? `<img src="${esc(v.signature_data_url)}" alt="TTD ${esc(v.signer_name)}">` : ''}
+              ${safeSigSrc(v.signature_data_url) ? `<img src="${esc(safeSigSrc(v.signature_data_url))}" alt="TTD ${esc(v.signer_name)}">` : ''}
             </div>` : ''}
             <div class="tp-val-foot">
               <code class="tp-val-hash">QR HASH: ${esc(hash)}</code>

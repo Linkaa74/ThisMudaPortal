@@ -146,7 +146,7 @@ const MG_FRONT_DEFAULT = {
   heroThumb: 'hero-team-transparent.png',
   aboutTitle: 'Tentang Muda Group',
   aboutSubtitle: 'Menghadirkan solusi pemasaran digital, manajemen media sosial, dan teknologi bisnis yang berdampak nyata.',
-  aboutThumb: '/src/assets/images/about_creative_team_1796360889479.jpg',
+  aboutThumb: '/src/assets/images/about_creative_team_1796360889479.webp',
   visi: 'Menjadi perusahaan teknologi adidaya global yang unggul, inovatif, dan berlandaskan nilai-nilai keimanan serta kemanusiaan, untuk menghadirkan kemajuan dan kebermanfaatan bagi mitra, masyarakat, dan lingkungan.',
   marqueeClients: clients.map((c, idx) => ({
     id: 'mq-' + String(c.name || idx).toLowerCase().replace(/[^a-z0-9]+/g, '-'),
@@ -240,12 +240,12 @@ const MG_DOC_DEFAULT = {
   contact_line: 'Email: hallomuda@gmail.com · WhatsApp: 088991783835',
 }
 const MG_PORTFOLIOS_DEFAULT = [
-  { id: 'pf-milkypedia', client_name: 'Milkypedia', category: 'Konten & Kampanye F&B', title: 'Milkypedia Reels & Promo Launch', summary: 'Pertumbuhan audiens organik serta aktivasi kreator kuliner.', image_url: '/src/assets/images/portfolio_fnb_campaign_1796360889341.jpg', metrics_highlight: '+140% Reach', sort_order: 1, is_active: true, href: '#/portofolio/milkypedia' },
-  { id: 'pf-neabeauty', client_name: 'Nea Beauty', category: 'Skincare Live & Konten', title: 'Nea Beauty Live Commerce', summary: 'Edukasi bahan aktif skincare dan konversi sesi siaran harian.', image_url: '/src/assets/images/portfolio_beauty_campaign_1796360889667.jpg', metrics_highlight: '+88% Checkout', sort_order: 2, is_active: true, href: '#/portofolio/neabeauty' },
-  { id: 'pf-trily', client_name: 'Trily', category: 'Fashion & Short Video', title: 'Trily Daily Collection', summary: 'Produksi video pendek gaya hidup dan katalog sosial.', image_url: '/src/assets/images/portfolio_trily_lifestyle_1797243070468.jpg', metrics_highlight: '3.2x Engagement', sort_order: 3, is_active: true, href: '#/portofolio/trily' },
-  { id: 'pf-intowncell', client_name: 'Intowncell', category: 'Ritel & Performance', title: 'Intowncell Tech Showcase', summary: 'Konten review gadget dan kampanye promo regional.', image_url: '/src/assets/images/portfolio_intowncell_tech_1797243071172.jpg', metrics_highlight: '+65% Leads', sort_order: 4, is_active: true, href: '#/portofolio/intowncell' },
-  { id: 'pf-kominfo', client_name: 'Kominfo', category: 'Komunikasi Publik', title: 'Kampanye Informasi Digital', summary: 'Produksi aset grafis dan distribusi konten edukasi publik.', image_url: '/src/assets/images/portfolio_kominfo_literacy_1797243071663.jpg', metrics_highlight: 'Publik Terjangkau', sort_order: 5, is_active: true, href: '#kontak' },
-  { id: 'pf-alto', client_name: 'Alto', category: 'Official Store Growth', title: 'Alto Footwear Digital Launch', summary: 'Konten produk terstruktur dan katalog marketplace resmi.', image_url: '/src/assets/images/portfolio_alto_urban_1797243072043.jpg', metrics_highlight: '+110% Views', sort_order: 6, is_active: true, href: '#/portofolio/alto' },
+  { id: 'pf-milkypedia', client_name: 'Milkypedia', category: 'Konten & Kampanye F&B', title: 'Milkypedia Reels & Promo Launch', summary: 'Pertumbuhan audiens organik serta aktivasi kreator kuliner.', image_url: '/src/assets/images/portfolio_fnb_campaign_1796360889341.webp', metrics_highlight: '+140% Reach', sort_order: 1, is_active: true, href: '#/portofolio/milkypedia' },
+  { id: 'pf-neabeauty', client_name: 'Nea Beauty', category: 'Skincare Live & Konten', title: 'Nea Beauty Live Commerce', summary: 'Edukasi bahan aktif skincare dan konversi sesi siaran harian.', image_url: '/src/assets/images/portfolio_beauty_campaign_1796360889667.webp', metrics_highlight: '+88% Checkout', sort_order: 2, is_active: true, href: '#/portofolio/neabeauty' },
+  { id: 'pf-trily', client_name: 'Trily', category: 'Fashion & Short Video', title: 'Trily Daily Collection', summary: 'Produksi video pendek gaya hidup dan katalog sosial.', image_url: '/src/assets/images/portfolio_trily_lifestyle_1797243070468.webp', metrics_highlight: '3.2x Engagement', sort_order: 3, is_active: true, href: '#/portofolio/trily' },
+  { id: 'pf-intowncell', client_name: 'Intowncell', category: 'Ritel & Performance', title: 'Intowncell Tech Showcase', summary: 'Konten review gadget dan kampanye promo regional.', image_url: '/src/assets/images/portfolio_intowncell_tech_1797243071172.webp', metrics_highlight: '+65% Leads', sort_order: 4, is_active: true, href: '#/portofolio/intowncell' },
+  { id: 'pf-kominfo', client_name: 'Kominfo', category: 'Komunikasi Publik', title: 'Kampanye Informasi Digital', summary: 'Produksi aset grafis dan distribusi konten edukasi publik.', image_url: '/src/assets/images/portfolio_kominfo_literacy_1797243071663.webp', metrics_highlight: 'Publik Terjangkau', sort_order: 5, is_active: true, href: '#kontak' },
+  { id: 'pf-alto', client_name: 'Alto', category: 'Official Store Growth', title: 'Alto Footwear Digital Launch', summary: 'Konten produk terstruktur dan katalog marketplace resmi.', image_url: '/src/assets/images/portfolio_alto_urban_1797243072043.webp', metrics_highlight: '+110% Views', sort_order: 6, is_active: true, href: '#/portofolio/alto' },
 ]
 
 function mgDocumentSettings() {
@@ -442,7 +442,6 @@ const PIC_ASSIGN = {
 }
 const PIC_EMAIL_MAP = {
   'ariqoh@direktur': 'ariqoh@direktur.id',
-  'sekretaris': 'sekretaris@upsociety.id',
   'okta@manajemen': 'okta@manajemen.id',
   'pic.admin': 'admin@upsociety.id',
   'bagas@admin': 'bagas@admin.id',

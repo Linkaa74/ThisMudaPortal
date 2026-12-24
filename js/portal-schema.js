@@ -1181,6 +1181,9 @@
     var s = String(raw || '').trim();
     var fb = String(fallback || '').trim();
     if (!s) return fb ? resolvePortalAssetUrl(fb, '') : '';
+    if (/^\/src\/assets\/images\/[a-zA-Z0-9._\-]+\.jpe?g$/i.test(s)) {
+      s = s.replace(/\.jpe?g$/i, '.webp');
+    }
     if (/^(data:image\/(png|jpeg|webp|gif);base64,|https?:\/\/|\/uploads\/|\/public\/|\/src\/|\/images\/|images\/)/i.test(s)) {
       return s;
     }

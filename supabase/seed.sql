@@ -51,12 +51,12 @@ on conflict (key) do nothing;
 -- Seed default Editorial Landing Portfolios (Photography / Illustration only, zero logos)
 insert into public.landing_portfolios (id, client_name, category, title, summary, image_url, href, external_url, metrics_highlight, sort_order, is_active)
 values
-  ('pf-milkypedia', 'Milkypedia', 'Konten & Kampanye F&B', 'Milkypedia Reels & Promo Launch', 'Pertumbuhan audiens organik serta aktivasi kreator kuliner.', '/src/assets/images/portfolio_fnb_campaign_1796360889341.jpg', '#/portofolio/milkypedia', '#/portofolio/milkypedia', '+140% Reach', 1, true),
-  ('pf-neabeauty', 'Nea Beauty', 'Skincare Live & Konten', 'Nea Beauty Live Commerce', 'Edukasi bahan aktif skincare dan konversi sesi siaran harian.', '/src/assets/images/portfolio_beauty_campaign_1796360889667.jpg', '#/portofolio/neabeauty', '#/portofolio/neabeauty', '+88% Checkout', 2, true),
-  ('pf-trily', 'Trily', 'Fashion & Short Video', 'Trily Daily Collection', 'Produksi video pendek gaya hidup dan katalog sosial.', '/src/assets/images/portfolio_trily_lifestyle_1797243070468.jpg', '#/portofolio/trily', '#/portofolio/trily', '3.2x Engagement', 3, true),
-  ('pf-intowncell', 'Intowncell', 'Ritel & Performance', 'Intowncell Tech Showcase', 'Konten review gadget dan kampanye promo regional.', '/src/assets/images/portfolio_intowncell_tech_1797243071172.jpg', '#/portofolio/intowncell', '#/portofolio/intowncell', '+65% Leads', 4, true),
-  ('pf-kominfo', 'Kominfo', 'Komunikasi Publik', 'Kampanye Informasi Digital', 'Produksi aset grafis dan distribusi konten edukasi publik.', '/src/assets/images/portfolio_kominfo_literacy_1797243071663.jpg', '#kontak', '#kontak', 'Publik Terjangkau', 5, true),
-  ('pf-alto', 'Alto', 'Official Store Growth', 'Alto Footwear Digital Launch', 'Konten produk terstruktur dan katalog marketplace resmi.', '/src/assets/images/portfolio_alto_urban_1797243072043.jpg', '#/portofolio/alto', '#/portofolio/alto', '+110% Views', 6, true)
+  ('pf-milkypedia', 'Milkypedia', 'Konten & Kampanye F&B', 'Milkypedia Reels & Promo Launch', 'Pertumbuhan audiens organik serta aktivasi kreator kuliner.', '/src/assets/images/portfolio_fnb_campaign_1796360889341.webp', '#/portofolio/milkypedia', '#/portofolio/milkypedia', '+140% Reach', 1, true),
+  ('pf-neabeauty', 'Nea Beauty', 'Skincare Live & Konten', 'Nea Beauty Live Commerce', 'Edukasi bahan aktif skincare dan konversi sesi siaran harian.', '/src/assets/images/portfolio_beauty_campaign_1796360889667.webp', '#/portofolio/neabeauty', '#/portofolio/neabeauty', '+88% Checkout', 2, true),
+  ('pf-trily', 'Trily', 'Fashion & Short Video', 'Trily Daily Collection', 'Produksi video pendek gaya hidup dan katalog sosial.', '/src/assets/images/portfolio_trily_lifestyle_1797243070468.webp', '#/portofolio/trily', '#/portofolio/trily', '3.2x Engagement', 3, true),
+  ('pf-intowncell', 'Intowncell', 'Ritel & Performance', 'Intowncell Tech Showcase', 'Konten review gadget dan kampanye promo regional.', '/src/assets/images/portfolio_intowncell_tech_1797243071172.webp', '#/portofolio/intowncell', '#/portofolio/intowncell', '+65% Leads', 4, true),
+  ('pf-kominfo', 'Kominfo', 'Komunikasi Publik', 'Kampanye Informasi Digital', 'Produksi aset grafis dan distribusi konten edukasi publik.', '/src/assets/images/portfolio_kominfo_literacy_1797243071663.webp', '#kontak', '#kontak', 'Publik Terjangkau', 5, true),
+  ('pf-alto', 'Alto', 'Official Store Growth', 'Alto Footwear Digital Launch', 'Konten produk terstruktur dan katalog marketplace resmi.', '/src/assets/images/portfolio_alto_urban_1797243072043.webp', '#/portofolio/alto', '#/portofolio/alto', '+110% Views', 6, true)
 on conflict (id) do nothing;
 
 insert into public.document_settings (id, company_name, letterhead_logo_url, address, contact_line, updated_by)
@@ -83,12 +83,12 @@ on conflict (id) do nothing;
 -- 3. Seed & perbarui gambar Portofolio Karya Pilihan (gunakan foto/ilustrasi editorial, bukan logo klien)
 insert into public.landing_portfolios (id, client_name, category, title, summary, image_url, href, external_url, metrics_highlight, sort_order, is_active)
 values
-  ('pf-milkypedia', 'Milkypedia', 'Konten & Kampanye F&B', 'Milkypedia Reels & Promo Launch', 'Pertumbuhan audiens organik serta aktivasi kreator kuliner.', '/src/assets/images/portfolio_fnb_campaign_1796360889341.jpg', '#/portofolio/milkypedia', '#/portofolio/milkypedia', '+140% Reach', 1, true),
-  ('pf-neabeauty', 'Nea Beauty', 'Skincare Live & Konten', 'Nea Beauty Live Commerce', 'Edukasi bahan aktif skincare dan konversi sesi siaran harian.', '/src/assets/images/portfolio_beauty_campaign_1796360889667.jpg', '#/portofolio/neabeauty', '#/portofolio/neabeauty', '+88% Checkout', 2, true),
-  ('pf-trily', 'Trily', 'Fashion & Short Video', 'Trily Daily Collection', 'Produksi video pendek gaya hidup dan katalog sosial.', '/src/assets/images/portfolio_trily_lifestyle_1797243070468.jpg', '#/portofolio/trily', '#/portofolio/trily', '3.2x Engagement', 3, true),
-  ('pf-intowncell', 'Intowncell', 'Ritel & Performance', 'Intowncell Tech Showcase', 'Konten review gadget dan kampanye promo regional.', '/src/assets/images/portfolio_intowncell_tech_1797243071172.jpg', '#/portofolio/intowncell', '#/portofolio/intowncell', '+65% Leads', 4, true),
-  ('pf-kominfo', 'Kominfo', 'Komunikasi Publik', 'Kampanye Informasi Digital', 'Produksi aset grafis dan distribusi konten edukasi publik.', '/src/assets/images/portfolio_kominfo_literacy_1797243071663.jpg', '#kontak', '#kontak', 'Publik Terjangkau', 5, true),
-  ('pf-alto', 'Alto', 'Official Store Growth', 'Alto Footwear Digital Launch', 'Konten produk terstruktur dan katalog marketplace resmi.', '/src/assets/images/portfolio_alto_urban_1797243072043.jpg', '#/portofolio/alto', '#/portofolio/alto', '+110% Views', 6, true)
+  ('pf-milkypedia', 'Milkypedia', 'Konten & Kampanye F&B', 'Milkypedia Reels & Promo Launch', 'Pertumbuhan audiens organik serta aktivasi kreator kuliner.', '/src/assets/images/portfolio_fnb_campaign_1796360889341.webp', '#/portofolio/milkypedia', '#/portofolio/milkypedia', '+140% Reach', 1, true),
+  ('pf-neabeauty', 'Nea Beauty', 'Skincare Live & Konten', 'Nea Beauty Live Commerce', 'Edukasi bahan aktif skincare dan konversi sesi siaran harian.', '/src/assets/images/portfolio_beauty_campaign_1796360889667.webp', '#/portofolio/neabeauty', '#/portofolio/neabeauty', '+88% Checkout', 2, true),
+  ('pf-trily', 'Trily', 'Fashion & Short Video', 'Trily Daily Collection', 'Produksi video pendek gaya hidup dan katalog sosial.', '/src/assets/images/portfolio_trily_lifestyle_1797243070468.webp', '#/portofolio/trily', '#/portofolio/trily', '3.2x Engagement', 3, true),
+  ('pf-intowncell', 'Intowncell', 'Ritel & Performance', 'Intowncell Tech Showcase', 'Konten review gadget dan kampanye promo regional.', '/src/assets/images/portfolio_intowncell_tech_1797243071172.webp', '#/portofolio/intowncell', '#/portofolio/intowncell', '+65% Leads', 4, true),
+  ('pf-kominfo', 'Kominfo', 'Komunikasi Publik', 'Kampanye Informasi Digital', 'Produksi aset grafis dan distribusi konten edukasi publik.', '/src/assets/images/portfolio_kominfo_literacy_1797243071663.webp', '#kontak', '#kontak', 'Publik Terjangkau', 5, true),
+  ('pf-alto', 'Alto', 'Official Store Growth', 'Alto Footwear Digital Launch', 'Konten produk terstruktur dan katalog marketplace resmi.', '/src/assets/images/portfolio_alto_urban_1797243072043.webp', '#/portofolio/alto', '#/portofolio/alto', '+110% Views', 6, true)
 on conflict (id) do nothing;
 
 -- 4. Pastikan akun admin_handling & canonical RBAC roles tersinkron di app_users
@@ -115,13 +115,13 @@ update public.app_users set client_id = lower(regexp_replace(coalesce(brand, '')
 
 update public.landing_portfolios set
   image_url = case id
-    when 'pf-milkypedia' then '/src/assets/images/portfolio_fnb_campaign_1796360889341.jpg'
-    when 'pf-neabeauty' then '/src/assets/images/portfolio_beauty_campaign_1796360889667.jpg'
-    when 'pf-trily' then '/src/assets/images/portfolio_trily_lifestyle_1797243070468.jpg'
-    when 'pf-intowncell' then '/src/assets/images/portfolio_intowncell_tech_1797243071172.jpg'
-    when 'pf-kominfo' then '/src/assets/images/portfolio_kominfo_literacy_1797243071663.jpg'
-    when 'pf-alto' then '/src/assets/images/portfolio_alto_urban_1797243072043.jpg'
-    else '/src/assets/images/portfolio_studio_production_1796360890934.jpg'
+    when 'pf-milkypedia' then '/src/assets/images/portfolio_fnb_campaign_1796360889341.webp'
+    when 'pf-neabeauty' then '/src/assets/images/portfolio_beauty_campaign_1796360889667.webp'
+    when 'pf-trily' then '/src/assets/images/portfolio_trily_lifestyle_1797243070468.webp'
+    when 'pf-intowncell' then '/src/assets/images/portfolio_intowncell_tech_1797243071172.webp'
+    when 'pf-kominfo' then '/src/assets/images/portfolio_kominfo_literacy_1797243071663.webp'
+    when 'pf-alto' then '/src/assets/images/portfolio_alto_urban_1797243072043.webp'
+    else '/src/assets/images/portfolio_studio_production_1796360890934.webp'
   end,
   updated_at = now()
 where image_url = '' or image_url ilike 'logos/%' or image_url ilike '%/logos/%';

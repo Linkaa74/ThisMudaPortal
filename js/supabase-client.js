@@ -1573,6 +1573,7 @@
               ? 'sekretaris'
               : (sess.id || sess.rbacRole || 'pic')));
         hdrs['X-Portal-Role'] = String(effectiveRole);
+        if (sess.brand) hdrs['X-Portal-Brand'] = String(sess.brand);
       }
     } catch (e) { /* ignore */ }
     return hdrs;
@@ -1644,7 +1645,7 @@
 
   async function fetchPlannerFeedback() {
     try {
-      var res = await fetch('/api/planner-feedback', { cache: 'no-store' });
+      var res = await fetch('/api/planner-feedback', { cache: 'no-store', headers: buildAuthHeaders() });
       if (!res.ok) return [];
       var data = await res.json();
       var items = Array.isArray(data && data.items) ? data.items : [];
@@ -1687,7 +1688,7 @@
     try {
       var srvRes = await fetch('/api/planner-feedback', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: Object.assign({ 'Content-Type': 'application/json' }, buildAuthHeaders()),
         body: JSON.stringify(payload)
       });
       var srvData = await srvRes.json().catch(function () { return {}; });
@@ -1797,23 +1798,31 @@
         headers: Object.assign({ 'Content-Type': 'application/json' }, buildAuthHeaders()),
         body: JSON.stringify(payload)
       });
-      if (res.ok) return await res.json();
-    } catch (e) { /* ignore */ }
-    return { ok: true, item: payload };
+      var finData = await res.json().catch(function () { return {}; });
+      if (res.ok) return finData;
+      return { ok: false, error: finData.error || 'Gagal menyimpan data keuangan.' };
+    } catch (e) {
+      return { ok: false, error: 'Gagal terhubung ke server.' };
+    }
   }
 
   async function deleteFinanceRecord(id) {
     if (!id) return false;
+    var ok = false;
     if (state.client && state.user) {
-      try { await state.client.from('finance_records').delete().eq('id', String(id)); } catch (e) { /* ignore */ }
+      try {
+        var delRes = await state.client.from('finance_records').delete().eq('id', String(id));
+        if (!delRes || !delRes.error) ok = true;
+      } catch (e) { /* try server */ }
     }
     try {
-      await fetch('/api/finance/' + encodeURIComponent(String(id)), {
+      var res = await fetch('/api/finance/' + encodeURIComponent(String(id)), {
         method: 'DELETE',
         headers: buildAuthHeaders()
       });
+      if (res.ok) ok = true;
     } catch (e) { /* ignore */ }
-    return true;
+    return ok;
   }
 
   async function upsertKolDetails(rows) {
@@ -1843,23 +1852,31 @@
         headers: Object.assign({ 'Content-Type': 'application/json' }, buildAuthHeaders()),
         body: JSON.stringify({ rows: list })
       });
-      if (res.ok) return await res.json();
-    } catch (e) { /* ignore */ }
-    return { ok: true, items: list };
+      var kolData = await res.json().catch(function () { return {}; });
+      if (res.ok) return kolData;
+      return { ok: false, error: kolData.error || 'Gagal menyimpan data KOL.' };
+    } catch (e) {
+      return { ok: false, error: 'Gagal terhubung ke server.' };
+    }
   }
 
   async function deleteKolDetail(id) {
     if (!id) return false;
+    var ok = false;
     if (state.client && state.user) {
-      try { await state.client.from('kol_details').delete().eq('id', String(id)); } catch (e) { /* ignore */ }
+      try {
+        var delRes = await state.client.from('kol_details').delete().eq('id', String(id));
+        if (!delRes || !delRes.error) ok = true;
+      } catch (e) { /* try server */ }
     }
     try {
-      await fetch('/api/kol-details/' + encodeURIComponent(String(id)), {
+      var res = await fetch('/api/kol-details/' + encodeURIComponent(String(id)), {
         method: 'DELETE',
         headers: buildAuthHeaders()
       });
+      if (res.ok) ok = true;
     } catch (e) { /* ignore */ }
-    return true;
+    return ok;
   }
 
   async function sendWorkspaceChat(msgPayload) {
@@ -1886,10 +1903,15 @@
         headers: Object.assign({ 'Content-Type': 'application/json' }, buildAuthHeaders()),
         body: JSON.stringify(row || msgPayload)
       });
-      broadcastLocalTab('chats');
-      if (res.ok) return await res.json();
-    } catch (e) { /* ignore */ }
-    return { ok: true, item: row || msgPayload };
+      var chatData = await res.json().catch(function () { return {}; });
+      if (res.ok) {
+        broadcastLocalTab('chats');
+        return chatData;
+      }
+      return { ok: false, error: chatData.error || 'Gagal mengirim pesan chat.' };
+    } catch (e) {
+      return { ok: false, error: 'Gagal terhubung ke server.' };
+    }
   }
 
   async function updateWorkspaceChat(id, message, mentions) {
@@ -1911,43 +1933,61 @@
         headers: Object.assign({ 'Content-Type': 'application/json' }, buildAuthHeaders()),
         body: JSON.stringify({ message: message, mentions: Array.isArray(mentions) ? mentions : [] })
       });
-      broadcastLocalTab('chats');
-      if (res.ok) return await res.json();
-    } catch (e) { /* ignore */ }
-    return { ok: true, item: { id: id, message: message, is_edited: true, updated_at: now } };
+      var patchData = await res.json().catch(function () { return {}; });
+      if (res.ok) {
+        broadcastLocalTab('chats');
+        return patchData;
+      }
+      return { ok: false, error: patchData.error || 'Gagal mengubah pesan chat.' };
+    } catch (e) {
+      return { ok: false, error: 'Gagal terhubung ke server.' };
+    }
   }
 
   async function deleteWorkspaceChat(id) {
     if (!id) return false;
+    var ok = false;
     if (state.client && state.user) {
-      try { await state.client.from('workspace_chats').delete().eq('id', String(id)); } catch (e) { /* ignore */ }
+      try {
+        var delRes = await state.client.from('workspace_chats').delete().eq('id', String(id));
+        if (!delRes || !delRes.error) ok = true;
+      } catch (e) { /* try server */ }
     }
     try {
-      await fetch('/api/chats/' + encodeURIComponent(String(id)), {
+      var res = await fetch('/api/chats/' + encodeURIComponent(String(id)), {
         method: 'DELETE',
         headers: buildAuthHeaders()
       });
-      broadcastLocalTab('chats');
+      if (res.ok) {
+        ok = true;
+        broadcastLocalTab('chats');
+      }
     } catch (e) { /* ignore */ }
-    return true;
+    return ok;
   }
 
   async function clearWorkspaceChats(roomId) {
     var rid = String(roomId || '').trim();
+    var ok = false;
     if (state.client && state.user) {
       try {
-        if (rid && rid !== 'ALL') await state.client.from('workspace_chats').delete().eq('room_id', rid);
-        else await state.client.from('workspace_chats').delete().neq('id', '');
-      } catch (e) { /* ignore */ }
+        var delRes = (rid && rid !== 'ALL')
+          ? await state.client.from('workspace_chats').delete().eq('room_id', rid)
+          : await state.client.from('workspace_chats').delete().neq('id', '');
+        if (!delRes || !delRes.error) ok = true;
+      } catch (e) { /* try server */ }
     }
     try {
-      await fetch('/api/chats' + (rid ? ('?room_id=' + encodeURIComponent(rid)) : ''), {
+      var res = await fetch('/api/chats' + (rid ? ('?room_id=' + encodeURIComponent(rid)) : ''), {
         method: 'DELETE',
         headers: buildAuthHeaders()
       });
-      broadcastLocalTab('chats');
+      if (res.ok) {
+        ok = true;
+        broadcastLocalTab('chats');
+      }
     } catch (e) { /* ignore */ }
-    return true;
+    return ok;
   }
 
   async function upsertVisitSchedule(rec) {
@@ -1975,25 +2015,37 @@
         headers: Object.assign({ 'Content-Type': 'application/json' }, buildAuthHeaders()),
         body: JSON.stringify(payload)
       });
-      broadcastLocalTab('visit_schedules');
-      if (res.ok) return await res.json();
-    } catch (e) { /* ignore */ }
-    return { ok: true, item: payload };
+      var visitData = await res.json().catch(function () { return {}; });
+      if (res.ok) {
+        broadcastLocalTab('visit_schedules');
+        return visitData;
+      }
+      return { ok: false, error: visitData.error || 'Gagal menyimpan jadwal visit.' };
+    } catch (e) {
+      return { ok: false, error: 'Gagal terhubung ke server.' };
+    }
   }
 
   async function deleteVisitSchedule(id) {
     if (!id) return false;
+    var ok = false;
     if (state.client && state.user) {
-      try { await state.client.from('visit_schedules').delete().eq('id', String(id)); } catch (e) { /* ignore */ }
+      try {
+        var delRes = await state.client.from('visit_schedules').delete().eq('id', String(id));
+        if (!delRes || !delRes.error) ok = true;
+      } catch (e) { /* try server */ }
     }
     try {
-      await fetch('/api/visit-schedules/' + encodeURIComponent(String(id)), {
+      var res = await fetch('/api/visit-schedules/' + encodeURIComponent(String(id)), {
         method: 'DELETE',
         headers: buildAuthHeaders()
       });
-      broadcastLocalTab('visit_schedules');
+      if (res.ok) {
+        ok = true;
+        broadcastLocalTab('visit_schedules');
+      }
     } catch (e) { /* ignore */ }
-    return true;
+    return ok;
   }
 
   async function saveDocumentValidation(valPayload) {
@@ -2039,13 +2091,18 @@
       } catch (e) { /* ignore */ }
     }
     try {
-      await fetch('/api/validations/' + encodeURIComponent(String(id)), {
+      var res = await fetch('/api/validations/' + encodeURIComponent(String(id)), {
         method: 'DELETE',
         headers: buildAuthHeaders()
       });
-      broadcastLocalTab('validations');
-    } catch (e) { /* ignore */ }
-    return true;
+      if (res.ok) {
+        broadcastLocalTab('validations');
+        return true;
+      }
+      return false;
+    } catch (e) {
+      return false;
+    }
   }
 
   async function upsertClientRecommendation(rec) {
@@ -2070,23 +2127,31 @@
         headers: Object.assign({ 'Content-Type': 'application/json' }, buildAuthHeaders()),
         body: JSON.stringify(row)
       });
-      if (res.ok) return await res.json();
-    } catch (e) { /* ignore */ }
-    return { ok: true, item: row };
+      var recData = await res.json().catch(function () { return {}; });
+      if (res.ok) return recData;
+      return { ok: false, error: recData.error || 'Gagal menyimpan rekomendasi klien.' };
+    } catch (e) {
+      return { ok: false, error: 'Gagal terhubung ke server.' };
+    }
   }
 
   async function deleteClientRecommendation(id) {
     if (!id) return false;
+    var ok = false;
     if (state.client && state.user) {
-      try { await state.client.from('client_recommendations').delete().eq('id', String(id)); } catch (e) { /* ignore */ }
+      try {
+        var delRes = await state.client.from('client_recommendations').delete().eq('id', String(id));
+        if (!delRes || !delRes.error) ok = true;
+      } catch (e) { /* try server */ }
     }
     try {
-      await fetch('/api/client-recommendations/' + encodeURIComponent(String(id)), {
+      var res = await fetch('/api/client-recommendations/' + encodeURIComponent(String(id)), {
         method: 'DELETE',
         headers: buildAuthHeaders()
       });
+      if (res.ok) ok = true;
     } catch (e) { /* ignore */ }
-    return true;
+    return ok;
   }
 
   async function upsertClientMonitoring(mon) {
@@ -2112,23 +2177,31 @@
         headers: Object.assign({ 'Content-Type': 'application/json' }, buildAuthHeaders()),
         body: JSON.stringify(row)
       });
-      if (res.ok) return await res.json();
-    } catch (e) { /* ignore */ }
-    return { ok: true, item: row };
+      var monData = await res.json().catch(function () { return {}; });
+      if (res.ok) return monData;
+      return { ok: false, error: monData.error || 'Gagal menyimpan monitoring klien.' };
+    } catch (e) {
+      return { ok: false, error: 'Gagal terhubung ke server.' };
+    }
   }
 
   async function deleteClientMonitoring(id) {
     if (!id) return false;
+    var ok = false;
     if (state.client && state.user) {
-      try { await state.client.from('client_monitoring').delete().eq('id', String(id)); } catch (e) { /* ignore */ }
+      try {
+        var delRes = await state.client.from('client_monitoring').delete().eq('id', String(id));
+        if (!delRes || !delRes.error) ok = true;
+      } catch (e) { /* try server */ }
     }
     try {
-      await fetch('/api/client-monitoring/' + encodeURIComponent(String(id)), {
+      var res = await fetch('/api/client-monitoring/' + encodeURIComponent(String(id)), {
         method: 'DELETE',
         headers: buildAuthHeaders()
       });
+      if (res.ok) ok = true;
     } catch (e) { /* ignore */ }
-    return true;
+    return ok;
   }
 
   async function fetchUserSignatures(ownerEmail) {
@@ -2190,28 +2263,40 @@
       } catch (e) { /* ignore */ }
     }
     try {
-      await fetch('/api/user-signatures/' + encodeURIComponent(String(id)) + '/default', {
+      var res = await fetch('/api/user-signatures/' + encodeURIComponent(String(id)) + '/default', {
         method: 'PATCH',
         headers: buildAuthHeaders()
       });
-      broadcastLocalTab('user_signatures');
-    } catch (e) { /* ignore */ }
-    return true;
+      if (res.ok) {
+        broadcastLocalTab('user_signatures');
+        return true;
+      }
+      return false;
+    } catch (e) {
+      return false;
+    }
   }
 
   async function deleteUserSignature(id) {
     if (!id) return false;
+    var ok = false;
     if (state.client && state.user) {
-      try { await state.client.from('user_signatures').delete().eq('id', String(id)); } catch (e) { /* ignore */ }
+      try {
+        var delRes = await state.client.from('user_signatures').delete().eq('id', String(id));
+        if (!delRes || !delRes.error) ok = true;
+      } catch (e) { /* try server */ }
     }
     try {
-      await fetch('/api/user-signatures/' + encodeURIComponent(String(id)), {
+      var res = await fetch('/api/user-signatures/' + encodeURIComponent(String(id)), {
         method: 'DELETE',
         headers: buildAuthHeaders()
       });
-      broadcastLocalTab('user_signatures');
+      if (res.ok) {
+        ok = true;
+        broadcastLocalTab('user_signatures');
+      }
     } catch (e) { /* ignore */ }
-    return true;
+    return ok;
   }
 
   function startMultiDevicePolling() {

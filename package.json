@@ -8,10 +8,10 @@
     "dev": "node server.js",
     "start": "node server.js",
     "build": "node scripts/validate-env.mjs && npm run build:css && node scripts/build-dist.mjs",
-    "lint": "node --check server.js && node --check scripts/build-dist.mjs && node --check scripts/validate-env.mjs",
+    "lint": "node --check server.js && node --check api/index.js && node --check scripts/build-dist.mjs && node --check scripts/validate-env.mjs && node --check scripts/verify-migrations.mjs && npx eslint .",
     "build:css": "npx @tailwindcss/cli -i css/input.css -o css/style.css --minify",
     "test": "node --test tests/*.test.mjs",
-    "db:verify": "scripts/verify-migrations.sh"
+    "db:verify": "node scripts/verify-migrations.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.7.0",

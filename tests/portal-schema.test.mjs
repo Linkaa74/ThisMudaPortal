@@ -437,8 +437,9 @@ test('resolvePortalAssetUrl and user signature library helpers normalize paths a
 });
 
 test('portfolio /src/assets/ URLs pass safeProfileImageUrl and CONTENT_CREATOR / talent_video include visit calendar', () => {
-  const imgUrl = '/src/assets/images/portfolio_trily_lifestyle_1797243070468.jpg';
+  const imgUrl = '/src/assets/images/portfolio_trily_lifestyle_1797243070468.webp';
   assert.equal(PortalSchema.safeProfileImageUrl(imgUrl), imgUrl);
+  assert.equal(PortalSchema.resolvePortalAssetUrl('/src/assets/images/portfolio_trily_lifestyle_1797243070468.jpg', ''), imgUrl);
 
   const creatorMenus = PortalSchema.getRoleMenuIds({ id: 'pic_konten', rbacRole: 'CONTENT_CREATOR' });
   const talentMenus = PortalSchema.getRoleMenuIds({ id: 'talent_video', rbacRole: 'CONTENT_CREATOR' });

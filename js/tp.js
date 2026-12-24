@@ -608,11 +608,12 @@ const tpMsgHtml = (m) => {
   const avatarEl = av.safeAvatar
     ? `<img class="tp-msg-avatar" src="${esc(av.safeAvatar)}" alt="${esc(av.label)}">`
     : `<span class="tp-msg-avatar" aria-hidden="true">${esc(av.initials)}</span>`
+  const safeAttach = m.attachmentUrl ? (typeof tpSafeMediaHref === 'function' ? tpSafeMediaHref(m.attachmentUrl) : safeSigSrc(m.attachmentUrl)) : ''
   return `
   <article class="tp-msg tp-msg--${m.senderRole === 'PIC' ? 'pic' : 'cli'}">
     <div class="tp-msg-head">${avatarEl}<p class="tp-msg-meta"><strong>${esc(av.label)}</strong> · ${esc(m.timestamp)}</p></div>
     <p>${esc(m.message)}</p>
-    ${m.attachmentUrl ? `<button type="button" class="tp-thumb" data-tp-act="zoom" data-src="${esc(m.attachmentUrl)}" aria-label="Perbesar lampiran gambar"><img src="${esc(m.attachmentUrl)}" alt="Lampiran gambar"></button>` : ''}
+    ${safeAttach ? `<button type="button" class="tp-thumb" data-tp-act="zoom" data-src="${esc(safeAttach)}" aria-label="Perbesar lampiran gambar"><img src="${esc(safeAttach)}" alt="Lampiran gambar"></button>` : ''}
   </article>`
 }
 function tpOpenDiscuss(mod, id) {
@@ -708,7 +709,9 @@ function tpConfirm(title, text, yesLabel, onYes, tone = 'primary') {
     </div>`)
 }
 function tpZoom(src) {
-  tpOpen(`<h2 id="tp-ov-title">Bukti tangkapan layar</h2><img class="tp-zoom" src="${esc(src)}" alt="Bukti tangkapan layar diperbesar">`)
+  const safe = typeof tpSafeMediaHref === 'function' ? tpSafeMediaHref(src) : safeSigSrc(src)
+  if (!safe) return toast('Gambar tidak valid atau tidak tersedia.')
+  tpOpen(`<h2 id="tp-ov-title">Bukti tangkapan layar</h2><img class="tp-zoom" src="${esc(safe)}" alt="Bukti tangkapan layar diperbesar">`)
 }
 const tpWho = (job) => (job === 'PIC'
   ? `<span class="tp-who tp-who--pic">${ic('Briefcase', 16)} Diisi tim agensi</span>`
@@ -1306,14 +1309,15 @@ function tpRenderGSheetsExport() {
   const totalRows = st.sheets.reduce((s, [, aoa]) => s + Math.max(0, (aoa ? aoa.length : 0) - 1), 0)
 
   if (st.result) {
+    const safeSheetUrl = tpSafeUrl(st.result.spreadsheetUrl) || ''
     tpOpen(`
       <h2 id="tp-ov-title">${esc(st.title)}</h2>
       <div class="tp-gs-res">
         <strong>Berhasil diekspor ke Google Sheets!</strong>
         <p>Spreadsheet: <strong>${esc(st.result.title || st.selectedTab || 'Google Spreadsheet')}</strong>${st.result.sheetTitle ? ` · Tab: <strong>${esc(st.result.sheetTitle)}</strong>` : ''}</p>
         <div class="tp-row-actions">
-          <a class="tp-btn tp-btn--primary" href="${esc(st.result.spreadsheetUrl)}" target="_blank" rel="noopener noreferrer">${ic('ExternalLink', 18)} Buka Google Spreadsheet</a>
-          <button type="button" class="tp-btn tp-btn--ghost" data-tp-act="gs-copy-url" data-url="${esc(st.result.spreadsheetUrl)}">${ic('Copy', 16)} Salin Tautan</button>
+          ${safeSheetUrl ? `<a class="tp-btn tp-btn--primary" href="${esc(safeSheetUrl)}" target="_blank" rel="noopener noreferrer">${ic('ExternalLink', 18)} Buka Google Spreadsheet</a>` : ''}
+          ${safeSheetUrl ? `<button type="button" class="tp-btn tp-btn--ghost" data-tp-act="gs-copy-url" data-url="${esc(safeSheetUrl)}">${ic('Copy', 16)} Salin Tautan</button>` : ''}
         </div>
       </div>
       <div class="tp-form-actions">
@@ -1876,12 +1880,12 @@ function tpSeriesLine(series, W = 720, H = 300, fmt = tpCompact) {
   }
   const lines = series.map((s) => {
     const pts = s.points.map((p, i) => (p.y == null ? null : `${x(i).toFixed(1)},${y(p.y).toFixed(1)}`)).filter(Boolean).join(' ')
-    const dots = s.points.map((p, i) => (p.y == null ? '' : `<circle cx="${x(i)}" cy="${y(p.y)}" r="5" fill="${s.color}" stroke="#fff" stroke-width="2"><title>${s.name}, ${p.label}: ${tpNum(p.y)}</title></circle>`)).join('')
+    const dots = s.points.map((p, i) => (p.y == null ? '' : `<circle cx="${x(i)}" cy="${y(p.y)}" r="5" fill="${s.color}" stroke="#fff" stroke-width="2"><title>${esc(s.name)}, ${esc(p.label)}: ${tpNum(p.y)}</title></circle>`)).join('')
     return `<polyline fill="none" stroke="${s.color}" stroke-width="3" points="${pts}"/>${dots}`
   }).join('')
-  const labels = xs.map((l, i) => `<text x="${x(i)}" y="${H - 14}" text-anchor="middle" font-size="12" font-weight="700" fill="#0B1F3A">${l}</text>`).join('')
-  const legend = series.map((s) => `<span><i style="background:${s.color}"></i>${s.name}</span>`).join('')
-  return `<figure style="margin:0"><svg class="tp-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik garis ${series.map((s) => s.name).join(', ')}"><title>Grafik garis</title>${g}${lines}${labels}</svg></figure>
+  const labels = xs.map((l, i) => `<text x="${x(i)}" y="${H - 14}" text-anchor="middle" font-size="12" font-weight="700" fill="#0B1F3A">${esc(l)}</text>`).join('')
+  const legend = series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join('')
+  return `<figure style="margin:0"><svg class="tp-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik garis ${esc(series.map((s) => s.name).join(', '))}"><title>Grafik garis</title>${g}${lines}${labels}</svg></figure>
     <div class="tp-legend" aria-hidden="true">${legend}</div>`
 }
 const TP_BRAND_COLOR = { Alto: '#0F4C81', 'Nea Beauty': '#0284C7', Neabeauty: '#0284C7', Milkypedia: '#047857', Trily: '#B45309' }
@@ -2329,12 +2333,13 @@ function tpIncidentCard(t) {
   else if (!tpCan('client')) ho = tpChip('warn', 'Clock', 'Menunggu persetujuan klien')
   else ho = `<div class="tp-form-row"><label class="tp-label-b" for="ho-${esc(t.id)}" style="flex-basis:100%">Catatan persetujuan (boleh dikosongkan)</label>
       <input class="tp-input" id="ho-${esc(t.id)}" value="Disetujui jeda sementara untuk evaluasi naskah dan klaim."><button type="button" class="tp-btn tp-btn--ok" data-tp-act="handover" data-id="${esc(t.id)}">${ic('Check', 18)} Setujui jeda sementara</button></div>`
+  const safeEv = t.evidencePreviewUrl ? (typeof tpSafeMediaHref === 'function' ? tpSafeMediaHref(t.evidencePreviewUrl) : safeSigSrc(t.evidencePreviewUrl)) : ''
   return `
   <article class="tp-item tp-item--alert">
     <header class="tp-item-h"><div><p class="tp-date" style="font-size:1.08rem">${cat.label}</p><p class="tp-plat">${esc(t.platform)}${s ? ' · ' + esc(s.brand) + ' · ' + tpDayLong(s.date) : (t.brand ? ' · ' + esc(t.brand) : '')} · dicatat ${esc(t.createdAt || '')}</p></div></header>
     <p>${esc(t.picAnalysis)}</p>
     <p class="tp-hint">${cat.help}</p>
-    ${t.evidencePreviewUrl ? `<button type="button" class="tp-thumb" data-tp-act="zoom" data-src="${esc(t.evidencePreviewUrl)}" aria-label="Perbesar bukti tangkapan layar"><img src="${esc(t.evidencePreviewUrl)}" alt="Bukti tangkapan layar notifikasi platform"></button>` : ''}
+    ${safeEv ? `<button type="button" class="tp-thumb" data-tp-act="zoom" data-src="${esc(safeEv)}" aria-label="Perbesar bukti tangkapan layar"><img src="${esc(safeEv)}" alt="Bukti tangkapan layar notifikasi platform"></button>` : ''}
     <div>${ho}</div>
     <div class="tp-actions">${s ? `<button type="button" class="tp-btn tp-btn--ghost tp-btn--sm" data-tp-act="discuss" data-mod="live" data-id="${esc(s.id)}">${ic('MessageSquare', 16)} Diskusi siaran ini (${tpThreadCount('live', s.id)})</button>` : ''}</div>
   </article>`
@@ -2418,7 +2423,7 @@ function tpCompanyPage() {
     .filter((s) => s && s.id !== 'alto-indonesia' && s.is_active !== false)
   const cards = dynamicSubs.map((s) => {
     const isUps = String(s.name || '').toLowerCase() === 'upsociety' || s.id === 'upsociety'
-    const href = isUps ? '#/peran/upsociety' : s.href
+    const href = isUps ? '#/peran/upsociety' : safeNavHref(s.href, '')
     const rawLogo = s.logo || s.logo_url || ''
     const logoUrl = rawLogo && window.PortalSchema && typeof window.PortalSchema.resolvePortalAssetUrl === 'function'
       ? window.PortalSchema.resolvePortalAssetUrl(rawLogo, '')
@@ -2665,12 +2670,16 @@ const TP_ACTS = {
     try {
       const r = await fetch('/api/document-settings', { method: 'POST', headers: hdrs, body: JSON.stringify(payload) })
       const d = await r.json().catch(() => ({}))
+      if (!r.ok || d.error) {
+        toast((d && d.error) || 'Gagal menghapus logo kop perusahaan.')
+        return
+      }
       if (typeof mgSaveDocumentSettings === 'function') mgSaveDocumentSettings(d.settings || payload)
+      if (typeof window.mgReloadFrontData === 'function') window.mgReloadFrontData()
+      tpRefresh(); toast('Logo kop perusahaan dikosongkan.')
     } catch {
-      if (typeof mgSaveDocumentSettings === 'function') mgSaveDocumentSettings(payload)
+      toast('Gagal terhubung ke server untuk mengosongkan logo kop.')
     }
-    if (typeof window.mgReloadFrontData === 'function') window.mgReloadFrontData()
-    tpRefresh(); toast('Logo kustom dihapus, kembali ke logo standar.')
   },
   'kol-detail-del': (el) => {
     const id = el.dataset.id
@@ -2754,7 +2763,7 @@ const TP_ACTS = {
   'front-img-reset': (el) => {
     const k = el.dataset.key
     if (!k || !tpIsSuperAdmin()) return
-    const defVal = k === 'heroThumb' ? 'hero-team-transparent.png' : '/src/assets/images/about_creative_team_1796360889479.jpg'
+    const defVal = k === 'heroThumb' ? 'hero-team-transparent.png' : '/src/assets/images/about_creative_team_1796360889479.webp'
     const inp = document.getElementById(k === 'heroThumb' ? 'fc-hero-thumb' : 'fc-about-thumb')
     if (inp) inp.value = defVal
     tpPersistFrontConfigPatch({ [k]: defVal }, 'Thumbnail dikembalikan ke gambar bawaan.')
@@ -3089,18 +3098,21 @@ function tpPersistFrontConfigPatch(patch, okMsg) {
   const payload = { ...cur, ...patch }
   const hdrs = Object.assign({ 'Content-Type': 'application/json' }, window.SBDB && typeof window.SBDB.buildAuthHeaders === 'function' ? window.SBDB.buildAuthHeaders() : {})
   return fetch('/api/front-config', { method: 'POST', headers: hdrs, body: JSON.stringify(payload) })
-    .then((r) => r.json().catch(() => ({})))
-    .then((d) => {
+    .then((r) => r.json().catch(() => ({})).then((d) => ({ ok: r.ok, d })))
+    .then(({ ok, d }) => {
+      if (!ok || (d && d.error)) {
+        toast((d && d.error) || 'Gagal menyimpan konfigurasi halaman depan.')
+        return false
+      }
       if (typeof mgSaveFrontConfig === 'function') mgSaveFrontConfig(d.config || payload)
       if (typeof window.mgReloadFrontData === 'function') window.mgReloadFrontData()
       tpSave(); tpRefresh()
       if (okMsg) toast(okMsg)
+      return true
     })
     .catch(() => {
-      if (typeof mgSaveFrontConfig === 'function') mgSaveFrontConfig(payload)
-      if (typeof window.mgReloadFrontData === 'function') window.mgReloadFrontData()
-      tpRefresh()
-      if (okMsg) toast(okMsg)
+      toast('Gagal terhubung ke server untuk menyimpan halaman depan.')
+      return false
     })
 }
 
@@ -3246,14 +3258,17 @@ async function tpDeletePortfolioItem(portId) {
     try {
       const r = await fetch('/api/portfolios/' + encodeURIComponent(portId), { method: 'DELETE', headers: hdrs })
       const d = await r.json().catch(() => ({}))
-      if (r.ok && Array.isArray(d.items) && typeof mgSavePortfolios === 'function') mgSavePortfolios(d.items)
+      if (!r.ok || d.error) {
+        toast((d && d.error) || 'Gagal menghapus item portofolio.')
+        return
+      }
+      if (Array.isArray(d.items) && typeof mgSavePortfolios === 'function') mgSavePortfolios(d.items)
       else if (typeof mgPortfolios === 'function' && typeof mgSavePortfolios === 'function') {
         mgSavePortfolios(mgPortfolios().filter((p) => p.id !== portId))
       }
     } catch {
-      if (typeof mgPortfolios === 'function' && typeof mgSavePortfolios === 'function') {
-        mgPortfolios(mgPortfolios().filter((p) => p.id !== portId))
-      }
+      toast('Gagal terhubung ke server saat menghapus portofolio.')
+      return
     }
     if (typeof window.mgReloadFrontData === 'function') window.mgReloadFrontData()
     tpRefresh(); toast('Item portofolio dihapus.')
@@ -3311,14 +3326,17 @@ async function tpDeleteSubsidiary(subId) {
     try {
       const r = await fetch('/api/subsidiaries/' + encodeURIComponent(subId), { method: 'DELETE', headers: hdrs })
       const d = await r.json().catch(() => ({}))
-      if (r.ok && Array.isArray(d.items) && typeof mgSaveSubsidiaries === 'function') mgSaveSubsidiaries(d.items)
+      if (!r.ok || d.error) {
+        toast((d && d.error) || 'Gagal menghapus anak perusahaan.')
+        return
+      }
+      if (Array.isArray(d.items) && typeof mgSaveSubsidiaries === 'function') mgSaveSubsidiaries(d.items)
       else if (typeof mgSubsidiaries === 'function' && typeof mgSaveSubsidiaries === 'function') {
         mgSaveSubsidiaries(mgSubsidiaries().filter((x) => x.id !== subId))
       }
     } catch {
-      if (typeof mgSubsidiaries === 'function' && typeof mgSaveSubsidiaries === 'function') {
-        mgSaveSubsidiaries(mgSubsidiaries().filter((x) => x.id !== subId))
-      }
+      toast('Gagal terhubung ke server saat menghapus anak perusahaan.')
+      return
     }
     if (typeof window.mgReloadFrontData === 'function') window.mgReloadFrontData()
     tpRefresh(); toast('Anak perusahaan dihapus.')
@@ -3861,7 +3879,7 @@ document.addEventListener('submit', (e) => {
       ctaPrimary: String(f.elements.ctaPrimary.value || '').trim(),
       ctaSecondary: String(f.elements.ctaSecondary.value || '').trim(),
       heroThumb: String((f.elements.heroThumb && f.elements.heroThumb.value) || curFront.heroThumb || 'hero-team-transparent.png').trim(),
-      aboutThumb: String((f.elements.aboutThumb && f.elements.aboutThumb.value) || curFront.aboutThumb || '/src/assets/images/about_creative_team_1796360889479.jpg').trim(),
+      aboutThumb: String((f.elements.aboutThumb && f.elements.aboutThumb.value) || curFront.aboutThumb || '/src/assets/images/about_creative_team_1796360889479.webp').trim(),
       aboutTitle: String(f.elements.aboutTitle.value || '').trim(),
       aboutSubtitle: String(f.elements.aboutSubtitle.value || '').trim(),
       visi: String(f.elements.visi.value || '').trim(),
@@ -3889,8 +3907,9 @@ document.addEventListener('submit', (e) => {
     if (!payload.name) return toast('Nama anak perusahaan wajib diisi.')
     const hdrs = Object.assign({ 'Content-Type': 'application/json' }, window.SBDB && typeof window.SBDB.buildAuthHeaders === 'function' ? window.SBDB.buildAuthHeaders() : {})
     fetch('/api/subsidiaries', { method: 'POST', headers: hdrs, body: JSON.stringify(payload) })
-      .then((r) => r.json().catch(() => ({})))
-      .then((d) => {
+      .then((r) => r.json().catch(() => ({})).then((d) => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (!ok || !d || d.error) return toast((d && d.error) || 'Gagal menyimpan anak perusahaan.')
         if (d.items && typeof mgSaveSubsidiaries === 'function') mgSaveSubsidiaries(d.items)
         if (typeof window.mgReloadFrontData === 'function') window.mgReloadFrontData()
         tpLog('PIC', 'ANAK PERUSAHAAN', `Direktur memperbarui entitas "${payload.name}".`)
@@ -3983,27 +4002,28 @@ document.addEventListener('submit', (e) => {
   } else if (k === 'admin-doc-settings') {
     if (!tpIsSuperAdmin()) return toast('Akses ditolak.')
     const cur = typeof mgDocumentSettings === 'function' ? mgDocumentSettings() : {}
+    const coAddr = String((f.elements.company_address && f.elements.company_address.value) || cur.address || '').trim()
     const payload = {
       ...cur,
       company_name: String((f.elements.company_name && f.elements.company_name.value) || cur.company_name || 'PT Muda Karya Group').trim(),
       company_tagline: String((f.elements.company_tagline && f.elements.company_tagline.value) || cur.company_tagline || '').trim(),
       letterhead_logo_url: String((f.elements.letterhead_logo_url && f.elements.letterhead_logo_url.value) || '').trim(),
-      company_address: String((f.elements.company_address && f.elements.company_address.value) || '').trim(),
+      address: coAddr,
+      company_address: coAddr,
       director_name: String((f.elements.director_name && f.elements.director_name.value) || '').trim(),
     }
     const hdrs = Object.assign({ 'Content-Type': 'application/json' }, window.SBDB && typeof window.SBDB.buildAuthHeaders === 'function' ? window.SBDB.buildAuthHeaders() : {})
     fetch('/api/document-settings', { method: 'POST', headers: hdrs, body: JSON.stringify(payload) })
-      .then((r) => r.json().catch(() => ({})))
-      .then((d) => {
+      .then((r) => r.json().catch(() => ({})).then((d) => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (!ok || !d || d.error) return toast((d && d.error) || 'Gagal menyimpan Logo & Pengaturan Perusahaan.')
         if (typeof mgSaveDocumentSettings === 'function') mgSaveDocumentSettings(d.settings || payload)
         if (typeof window.mgReloadFrontData === 'function') window.mgReloadFrontData()
         tpLog('PIC', 'LOGO & KOP', 'Direktur memperbarui Logo Perusahaan & Kop Dokumen.')
         tpSave(); tpRefresh(); toast('Logo & Pengaturan Perusahaan tersimpan.')
       })
       .catch(() => {
-        if (typeof mgSaveDocumentSettings === 'function') mgSaveDocumentSettings(payload)
-        if (typeof window.mgReloadFrontData === 'function') window.mgReloadFrontData()
-        tpRefresh(); toast('Pengaturan logo disimpan secara lokal.')
+        toast('Gagal terhubung ke server untuk menyimpan pengaturan logo.')
       })
   } else if (k === 'admin-portfolio') {
     if (!tpIsSuperAdmin()) return toast('Akses ditolak.')
@@ -4026,8 +4046,9 @@ document.addEventListener('submit', (e) => {
     if (!payload.title) return toast('Judul portofolio wajib diisi.')
     const hdrs = Object.assign({ 'Content-Type': 'application/json' }, window.SBDB && typeof window.SBDB.buildAuthHeaders === 'function' ? window.SBDB.buildAuthHeaders() : {})
     fetch('/api/portfolios', { method: 'POST', headers: hdrs, body: JSON.stringify(payload) })
-      .then((r) => r.json().catch(() => ({})))
-      .then((d) => {
+      .then((r) => r.json().catch(() => ({})).then((d) => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (!ok || !d || d.error) return toast((d && d.error) || 'Gagal menyimpan portofolio.')
         if (Array.isArray(d.items) && typeof mgSavePortfolios === 'function') mgSavePortfolios(d.items)
         else if (typeof mgPortfolios === 'function' && typeof mgSavePortfolios === 'function') {
           const list = mgPortfolios().slice()
