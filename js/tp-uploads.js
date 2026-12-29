@@ -4,7 +4,8 @@
    ke Supabase Storage (content-media) / Express /api/uploads & tabel media_assets.
    ========================================================= */
 
-const TP_UPLOAD_MAX_BYTES = 25 * 1024 * 1024
+const TP_UPLOAD_MAX_BYTES = 50 * 1024 * 1024
+const TP_UPLOAD_SERVER_SAFE_BYTES = 4 * 1024 * 1024
 const TP_UPLOAD_ALLOWED_EXT = /\.(jpe?g|png|webp|gif|mp4|webm|mov|pdf)$/i
 const TP_UPLOAD_ALLOWED_MIME = new Set([
   'image/jpeg',
@@ -101,7 +102,7 @@ async function tpUploadFileToServer(file) {
   if (!file) return { ok: false, error: 'Pilih berkas terlebih dahulu.' }
   if (file.size <= 0) return { ok: false, error: 'Berkas kosong.' }
   if (file.size > TP_UPLOAD_MAX_BYTES) {
-    return { ok: false, error: 'Ukuran berkas melebihi batas maksimal 25 MB.' }
+    return { ok: false, error: 'Ukuran berkas melebihi batas maksimal 50 MB (Supabase Storage).' }
   }
   const mimeType = tpDetectMimeFromFile(file)
   if (!mimeType || (!TP_UPLOAD_ALLOWED_EXT.test(file.name || '') && !TP_UPLOAD_ALLOWED_MIME.has(mimeType))) {
@@ -141,6 +142,49 @@ async function tpUploadFileToServer(file) {
     }
   }
 
+  async function trySignedUpload() {
+    try {
+      const hdrs = Object.assign(
+        { 'Content-Type': 'application/json' },
+        window.SBDB && typeof window.SBDB.buildAuthHeaders === 'function' ? window.SBDB.buildAuthHeaders() : {}
+      )
+      const sRes = await fetch('/api/uploads/signed-url', {
+        method: 'POST',
+        headers: hdrs,
+        body: JSON.stringify({ fileName: file.name || 'upload', mimeType, size: file.size }),
+      })
+      const sData = await sRes.json().catch(() => ({}))
+      if (!sRes.ok || !sData.signedUrl) return null
+      const putRes = await fetch(sData.signedUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': mimeType },
+        body: file,
+      })
+      if (!putRes.ok || !sData.publicUrl) return null
+      return {
+        ok: true,
+        url: sData.publicUrl,
+        hdFileUrl: sData.publicUrl,
+        thumbnailUrl: thumb || (mimeType.startsWith('image/') ? sData.publicUrl : ''),
+        storage_path: sData.storagePath || '',
+        fileName: sData.fileName || file.name,
+        mimeType,
+        size: file.size,
+        durationSec,
+        thumb,
+        createdAt: new Date().toISOString(),
+      }
+    } catch {
+      return null
+    }
+  }
+
+  // File > 4 MB: prioritaskan signed upload langsung ke Supabase Storage agar lolos batas body serverless Vercel (~4,5 MB)
+  if (file.size > TP_UPLOAD_SERVER_SAFE_BYTES) {
+    const direct = await trySignedUpload()
+    if (direct) return direct
+  }
+
   try {
     const upHeaders = {
       'Content-Type': mimeType,
@@ -158,6 +202,10 @@ async function tpUploadFileToServer(file) {
       headers: upHeaders,
       body: file,
     })
+    if (res.status === 413) {
+      const directRetry = await trySignedUpload()
+      if (directRetry) return directRetry
+    }
     const data = await res.json().catch(() => ({}))
     if (!res.ok || !data.url) {
       return { ok: false, error: data.error || 'Gagal mengunggah berkas ke server.' }
@@ -468,7 +516,7 @@ function tpPanelUploads() {
     : `
     <section class="tp-card" aria-labelledby="up-gal-h" style="margin-bottom:1.2rem">
       <h2 id="up-gal-h" class="tp-h2" style="font-size:1.05rem">Unggah Berkas Media Baru (Video, Poster, Desain, PDF)</h2>
-      <p class="tp-hint">Unggah video konten, poster promosi, foto produk, bukti sesi live/KOL, atau dokumen PDF ke bucket Supabase <code>content-media</code> (maksimal 25 MB per berkas).</p>
+      <p class="tp-hint">Unggah video konten, poster promosi, foto produk, bukti sesi live/KOL, atau dokumen PDF ke bucket Supabase <code>content-media</code> (maksimal 50 MB via signed upload langsung, atau 4 MB lewat proxy Vercel).</p>
       <form data-tp-form="portal-upload" style="display:grid;gap:.8rem;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));margin-top:.85rem">
         <label style="grid-column:1/-1">Judul / keterangan berkas <span class="tp-req">(wajib)</span>
           <input name="title" class="tp-input" required maxlength="160" placeholder="Contoh: Poster Promo Payday Nea Beauty / Video Reels Demo Produk">
@@ -483,7 +531,7 @@ function tpPanelUploads() {
             ${TP_BRANDS.map((b) => `<option value="${esc(b)}" ${b === defBrand ? 'selected' : ''}>${esc(b)}</option>`).join('')}
           </select>
         </label>
-        <label style="grid-column:1/-1">Pilih berkas (JPG, PNG, WEBP, GIF, MP4, WEBM, MOV, PDF · maks 25 MB) <span class="tp-req">(wajib)</span>
+        <label style="grid-column:1/-1">Pilih berkas (JPG, PNG, WEBP, GIF, MP4, WEBM, MOV, PDF · maks 50 MB) <span class="tp-req">(wajib)</span>
           <input type="file" name="file" class="tp-input" required accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,application/pdf" data-tp-upfile>
         </label>
         <p class="tp-hint" data-tp-upmeta style="grid-column:1/-1;margin:0">Belum ada berkas dipilih.</p>

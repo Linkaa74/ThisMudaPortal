@@ -20,18 +20,18 @@ function drawChart(el, data, series, type, opts = {}) {
   const y = (v) => m.t + ih - (v / max) * ih
   const step = Math.ceil(data.length / 8)
   let g = ticks.map((t, ti) => `<line x1="${m.l}" x2="${W - m.r}" y1="${y(t)}" y2="${y(t)}" stroke="#E2E8F0" /><text x="${m.l - 6}" y="${y(t) + 4}" text-anchor="end" font-size="11" fill="#475569">${labels[ti]}</text>`).join('')
-  g += data.map((d, i) => (i % step === 0 ? `<text x="${x(i)}" y="${H - 6}" text-anchor="${type !== 'bar' && data.length > 1 ? (i === data.length - 1 ? 'end' : i === 0 ? 'start' : 'middle') : 'middle'}" font-size="11" fill="#475569">${d.label}</text>` : '')).join('')
+  g += data.map((d, i) => (i % step === 0 ? `<text x="${x(i)}" y="${H - 6}" text-anchor="${type !== 'bar' && data.length > 1 ? (i === data.length - 1 ? 'end' : i === 0 ? 'start' : 'middle') : 'middle'}" font-size="11" fill="#475569">${esc(d.label)}</text>` : '')).join('')
   let defs = ''
   if (type === 'bar') {
     const bw = Math.max(3, (iw / data.length) * 0.6)
-    g += series.map((s) => data.map((d, i) => `<rect x="${x(i) - bw / 2}" y="${y(d[s.key])}" width="${bw}" height="${m.t + ih - y(d[s.key])}" rx="3" fill="${s.color}"><title>${d.label}: ${nf.format(d[s.key])}</title></rect>`).join('')).join('')
+    g += series.map((s) => data.map((d, i) => `<rect x="${x(i) - bw / 2}" y="${y(d[s.key])}" width="${bw}" height="${m.t + ih - y(d[s.key])}" rx="3" fill="${s.color}"><title>${esc(d.label)}: ${nf.format(d[s.key])}</title></rect>`).join('')).join('')
   } else {
     series.forEach((s, k) => {
       const pts = data.map((d, i) => `${x(i).toFixed(1)},${y(d[s.key]).toFixed(1)}`)
       defs += `<linearGradient id="gr${k}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${s.color}" stop-opacity=".22"/><stop offset="1" stop-color="${s.color}" stop-opacity="0"/></linearGradient>`
       g += `<polygon points="${m.l},${m.t + ih} ${pts.join(' ')} ${x(data.length - 1)},${m.t + ih}" fill="url(#gr${k})" />`
       g += `<polyline points="${pts.join(' ')}" fill="none" stroke="${s.color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" />`
-      g += data.map((d, i) => `<circle cx="${x(i)}" cy="${y(d[s.key])}" r="6" fill="transparent"><title>${s.name} ${d.label}: ${nf.format(d[s.key])}</title></circle>`).join('')
+      g += data.map((d, i) => `<circle cx="${x(i)}" cy="${y(d[s.key])}" r="6" fill="transparent"><title>${esc(s.name)} ${esc(d.label)}: ${nf.format(d[s.key])}</title></circle>`).join('')
     })
   }
   el.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="Grafik">${defs ? `<defs>${defs}</defs>` : ''}${g}</svg>`

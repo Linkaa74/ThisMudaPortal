@@ -7,8 +7,23 @@ const PDFDocument = require('pdfkit');
 
 const { createClient } = require('@supabase/supabase-js');
 const PortalSchema = require('./js/portal-schema.js');
+const { checkRateLimit } = require('./lib/rate-limit');
 
 const app = express();
+
+/* Serialize mutating API calls in-process so concurrent JSON cache writes never race */
+let mutationChain = Promise.resolve();
+app.use('/api', (req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+  let release;
+  const prev = mutationChain;
+  mutationChain = new Promise((r) => { release = r; });
+  let released = false;
+  const done = () => { if (!released) { released = true; release(); } };
+  res.on('finish', done);
+  res.on('close', done);
+  prev.then(() => next()).catch(() => next());
+});
 
 app.use('/api', async (req, res, next) => {
   if (!/^\/(portal-sync|fonnte|invoices|planner-feedback)/.test(req.path)) return next();
@@ -278,6 +293,8 @@ async function authorizePortalMutation(req, { requireAdmin = false, requireSuper
   if (requireFinance && !isSuperAdmin && !isSecretary) {
     return { ok: false, status: 403, error: 'Menu Pembayaran hanya dapat diakses oleh Super Admin atau Sekretaris.' };
   }
+  const hdrBrand = PortalSchema.normalizeClientName(req.headers['x-portal-brand'] || '');
+  const hdrCid = hdrBrand ? slugClientId(hdrBrand) : '';
   return {
     ok: true,
     email: portalUser,
@@ -288,8 +305,8 @@ async function authorizePortalMutation(req, { requireAdmin = false, requireSuper
     isSuperAdmin,
     isClient,
     isSecretary,
-    assignedClientIds: [],
-    assignedBrands: [],
+    assignedClientIds: hdrCid ? [hdrCid] : [],
+    assignedBrands: hdrBrand ? [hdrBrand] : [],
     user: null,
     bearer: '',
   };
@@ -419,6 +436,55 @@ app.get('/api/health', async (req, res) => {
     aiConfigured: Boolean(String(process.env.GEMINI_API_KEY || '').trim()),
     timestamp: new Date().toISOString(),
   });
+});
+
+app.post('/api/uploads/signed-url', express.json({ limit: '64kb' }), async (req, res) => {
+  try {
+    const auth = await authorizePortalMutation(req, { requireAdmin: false });
+    if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
+    const b = req.body && typeof req.body === 'object' ? req.body : {};
+    const rawName = String(b.fileName || b.name || 'upload').trim();
+    const safeName = rawName.replace(/[^A-Za-z0-9._\- ()]+/g, '_').slice(0, 180) || 'upload';
+    const origExt = path.extname(safeName).toLowerCase();
+    const hdrType = String(b.mimeType || b.contentType || '').split(';')[0].trim().toLowerCase();
+    let mimeType = ALLOWED_UPLOAD_MIMES[hdrType] ? hdrType : '';
+    if (!mimeType && EXT_TO_ALLOWED_MIME[origExt]) mimeType = EXT_TO_ALLOWED_MIME[origExt];
+    if (!mimeType) {
+      return res.status(415).json({ error: 'Format berkas tidak didukung. Gunakan JPG, PNG, WEBP, GIF, MP4, WEBM, MOV, atau PDF.' });
+    }
+    const maxBytes = 50 * 1024 * 1024;
+    const size = Number(b.size) || 0;
+    if (size > maxBytes) {
+      return res.status(413).json({ error: 'Ukuran berkas melebihi batas maksimal 50 MB pada Supabase Storage.' });
+    }
+    const sb = getServiceRoleSupabase();
+    if (!sb) {
+      return res.status(503).json({ error: 'Supabase Storage (service_role) belum dikonfigurasi untuk signed upload.' });
+    }
+    const ext = ALLOWED_UPLOAD_MIMES[mimeType];
+    const storedName = `up-${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}${ext}`;
+    const storagePath = `portal-uploads/${storedName}`;
+    const signed = await sb.storage.from('content-media').createSignedUploadUrl(storagePath);
+    if (signed.error || !signed.data || !signed.data.signedUrl) {
+      return res.status(502).json({ error: (signed.error && signed.error.message) || 'Gagal membuat signed upload URL.' });
+    }
+    const pub = sb.storage.from('content-media').getPublicUrl(storagePath);
+    const publicUrl = (pub && pub.data && pub.data.publicUrl) || '';
+    return res.json({
+      ok: true,
+      id: storedName,
+      fileName: safeName,
+      mimeType,
+      storage_path: storagePath,
+      signedUrl: signed.data.signedUrl,
+      token: signed.data.token || '',
+      publicUrl,
+      hd_file_url: publicUrl,
+    });
+  } catch (err) {
+    console.warn('[Signed Upload URL]', err && err.message);
+    return res.status(500).json({ error: 'Gagal menyiapkan tautan unggah langsung.' });
+  }
 });
 
 app.post(
@@ -1511,7 +1577,7 @@ app.get('/api/events', (req, res) => {
 
 /* ---------- Front Dashboard CMS & Anak Perusahaan (Subsidiaries) ---------- */
 /* ---------- server_state: durable store for JSON-only data (Vercel /tmp is per-instance and ephemeral) ---------- */
-const STATE_FILES = ['portal-tp-shared.json', 'portal-ext-shared.json', 'fonnte-config.json', 'invoices.json', 'planner-feedback.json'];
+const STATE_FILES = ['portal-tp-shared.json', 'portal-ext-shared.json', 'fonnte-config.json', 'invoices.json', 'planner-feedback.json', 'front-config.json', 'document-settings.json'];
 let lastStateHydrateAt = 0;
 async function stateHydrate(force = false) {
   const sb = getServiceRoleSupabase();
@@ -1666,6 +1732,7 @@ app.post('/api/front-config', async (req, res) => {
       if (up.error) return sendDbError(res, up.error, 'Gagal menyimpan konfigurasi halaman depan ke database.');
     }
     writeJsonData('front-config.json', next);
+    await statePersist('front-config.json', next, auth.email);
     broadcastSyncEvent('front_config', { config: next });
     return res.json({ ok: true, config: next });
   } catch (err) {
@@ -1847,20 +1914,30 @@ app.post('/api/document-settings', async (req, res) => {
       if (!ex.error && ex.data) cur = { ...cur, ...ex.data };
     }
     const logoUrl = b.clearLogo ? '' : PortalSchema.safeProfileImageUrl(b.letterhead_logo_url ?? cur.letterhead_logo_url ?? '');
-    const record = {
+    const address = String(b.address ?? b.company_address ?? cur.address ?? DEFAULT_DOCUMENT_SETTINGS.address).trim().slice(0, 240);
+    const companyTagline = String(b.company_tagline ?? cur.company_tagline ?? '').trim().slice(0, 200);
+    const directorName = String(b.director_name ?? cur.director_name ?? '').trim().slice(0, 120);
+    const dbRecord = {
       id: 'default',
       company_name: String(b.company_name || cur.company_name || DEFAULT_DOCUMENT_SETTINGS.company_name).trim().slice(0, 160),
       letterhead_logo_url: logoUrl,
-      address: String(b.address || cur.address || DEFAULT_DOCUMENT_SETTINGS.address).trim().slice(0, 240),
+      address,
       contact_line: String(b.contact_line || cur.contact_line || DEFAULT_DOCUMENT_SETTINGS.contact_line).trim().slice(0, 240),
       updated_by: auth.email,
       updated_at: new Date().toISOString(),
     };
+    const record = {
+      ...dbRecord,
+      company_address: address,
+      company_tagline: companyTagline,
+      director_name: directorName,
+    };
     if (sb) {
-      const up = await sb.from('document_settings').upsert(record, { onConflict: 'id' });
+      const up = await sb.from('document_settings').upsert(dbRecord, { onConflict: 'id' });
       if (up.error) return sendDbError(res, up.error, 'Gagal menyimpan pengaturan dokumen ke database.');
     }
     writeJsonData('document-settings.json', record);
+    await statePersist('document-settings.json', record, auth.email);
     broadcastSyncEvent('document_settings');
     return res.json({ ok: true, settings: record });
   } catch (err) {
@@ -2685,6 +2762,9 @@ app.get('/api/user-signatures', async (req, res) => {
   try {
     const auth = await authorizePortalMutation(req, { allowClient: true });
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
+    if (req.query.all === '1' && !auth.isSuperAdmin) {
+      return res.status(403).json({ error: 'Hanya Super Admin yang dapat melihat seluruh koleksi TTD.' });
+    }
     const wantAll = req.query.all === '1' && auth.isSuperAdmin;
     const ownerFilter = wantAll ? '' : (auth.isSuperAdmin && req.query.owner_email ? String(req.query.owner_email).trim().toLowerCase() : auth.email);
     let items = readJsonData('user-signatures.json', []);
@@ -2933,16 +3013,8 @@ app.get('/api/portal-sync', async (req, res) => {
     }
 
     const canSeeFinance = auth.isSuperAdmin || auth.isSecretary;
-    if (auth.isClient && extShared && typeof extShared === 'object') {
-      extShared = {
-        ...extShared,
-        payments: undefined,
-        pay: undefined,
-        keu: undefined,
-        pph: undefined,
-        employees: undefined,
-        clientSalaries: undefined,
-      };
+    if (auth.isClient) {
+      extShared = {};
     }
 
     res.setHeader('Cache-Control', 'no-store');
@@ -2953,10 +3025,10 @@ app.get('/api/portal-sync', async (req, res) => {
       extShared,
       workspaceChats: Array.isArray(sbChats) ? sbChats : (Array.isArray(chats) ? chats : undefined),
       visitSchedules: Array.isArray(sbVisits) ? sbVisits : (Array.isArray(visits) ? visits : undefined),
-      documentValidations: Array.isArray(sbVals) ? sbVals : (Array.isArray(validations) ? validations : undefined),
-      userSignatures: Array.isArray(sbSigs) ? sbSigs : (Array.isArray(userSignatures) ? userSignatures : undefined),
+      documentValidations: auth.isClient ? [] : (Array.isArray(sbVals) ? sbVals : (Array.isArray(validations) ? validations : undefined)),
+      userSignatures: auth.isClient ? [] : (Array.isArray(sbSigs) ? sbSigs : (Array.isArray(userSignatures) ? userSignatures : undefined)),
       kolDetails: Array.isArray(sbKol) ? sbKol : (Array.isArray(kolDetails) ? kolDetails : undefined),
-      financeRecords: canSeeFinance ? (Array.isArray(sbFin) ? sbFin : (Array.isArray(financeRecords) ? financeRecords : undefined)) : undefined,
+      financeRecords: canSeeFinance ? (Array.isArray(sbFin) ? sbFin : (Array.isArray(financeRecords) ? financeRecords : undefined)) : [],
       recommendations: Array.isArray(sbRec) ? sbRec : (Array.isArray(recommendations) ? recommendations : undefined),
       monitoring: Array.isArray(sbMon) ? sbMon : (Array.isArray(monitoring) ? monitoring : undefined),
       sbCal,
@@ -3198,14 +3270,14 @@ app.post('/api/invoices', async (req, res) => {
     const clientName = PortalSchema.normalizeClientName(b.clientName || b.brand || '');
     if (!clientName) return res.status(400).json({ error: 'Nama klien wajib diisi.' });
     const items = Array.isArray(b.items) ? b.items.slice(0, 30).map((it) => ({
-      desc: String((it && it.desc) || 'Layanan Agensi Digital').trim().slice(0, 140),
+      desc: String((it && (it.desc || it.description)) || 'Layanan Agensi Digital').trim().slice(0, 140),
       qty: Math.max(1, Number(it && it.qty) || 1),
-      price: Math.max(0, Number(it && it.price) || 0),
+      price: Math.max(0, Number(it && (it.price ?? it.unitPrice)) || 0),
     })) : [];
     const computedTotal = items.reduce((sum, it) => sum + it.qty * it.price, 0);
     const total = Math.max(0, Number(b.total) || computedTotal);
     const id = 'inv-' + Date.now().toString(36) + '-' + crypto.randomBytes(3).toString('hex');
-    const invoiceNo = String(b.invoiceNo || ('INV/MG/' + new Date().toISOString().slice(0, 7).replace('-', '') + '/' + id.slice(-4).toUpperCase())).trim().slice(0, 60);
+    const invoiceNo = String(b.invoiceNo || b.invoiceNumber || ('INV/MG/' + new Date().toISOString().slice(0, 7).replace('-', '') + '/' + id.slice(-4).toUpperCase())).trim().slice(0, 60);
     const invoice = {
       id,
       invoiceNo,
@@ -3710,6 +3782,10 @@ function drawPdfTable(doc, head, rows) {
 
 app.post('/api/report-pdf', async (req, res) => {
   try {
+    const auth = await authorizePortalMutation(req, { allowClient: true });
+    if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
+    const rl = checkRateLimit('report-pdf', req, 20, 60 * 1000);
+    if (!rl.ok) return res.status(429).json({ error: 'Terlalu banyak permintaan PDF. Coba lagi sebentar.' });
     await hydrateDocumentSettingsCache();
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const kind = body.kind === 'letter' ? 'letter' : 'report';
@@ -3918,6 +3994,19 @@ app.post('/api/report-pdf', async (req, res) => {
     console.warn('[Report PDF]', err && err.message);
     if (!res.headersSent) res.status(500).json({ error: 'Gagal membuat file PDF.' });
   }
+});
+
+/* Legacy .jpg -> .webp fallback for compressed editorial images in src/assets/images/ */
+app.get('/src/assets/images/:file', (req, res, next) => {
+  const name = path.basename(String(req.params.file || ''));
+  if (/\.jpe?g$/i.test(name)) {
+    const jpgPath = path.join(__dirname, 'src', 'assets', 'images', name);
+    const webpPath = path.join(__dirname, 'src', 'assets', 'images', name.replace(/\.jpe?g$/i, '.webp'));
+    if (!fs.existsSync(jpgPath) && fs.existsSync(webpPath)) {
+      return res.sendFile(webpPath);
+    }
+  }
+  return next();
 });
 
 /* Serve ONLY the public front-end (never server.js, supabase/, .data, .env, tests). Mirrors scripts/build-dist.mjs. */

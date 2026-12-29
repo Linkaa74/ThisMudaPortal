@@ -252,7 +252,7 @@ test('RBAC: Admin/Manager & Client cannot perform SUPER_ADMIN operations or esca
   }
   // Client cannot see finance_records in portal-sync
   const syncClient = await (await api('/api/portal-sync', { token: 'tok-client' })).json()
-  assert.equal(syncClient.financeRecords, undefined, 'Client must never receive financeRecords')
+  assert.deepEqual(syncClient.financeRecords, [], 'Client must never receive financeRecords')
   assert.equal(syncClient.sbCal.length, 1, 'Client should only see their assigned brand Alto')
   assert.equal(syncClient.sbCal[0].brand, 'Alto')
 })

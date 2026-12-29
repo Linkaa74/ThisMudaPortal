@@ -283,7 +283,7 @@ function extSetStatus(key, to) {
   const e = extEntry(key)
   if (to === e.st) return
   if (to === 'terunggah' && e.cek && !e.cek.ok) {
-    return tpConfirm('Tandai terunggah meski bukti belum memenuhi kriteria?', 'Cek otomatis: ' + e.cek.alasan + '. Penandaan ini tercatat atas nama Anda.', 'Ya, tandai terunggah', () => extApply(key, to, 'manual, bukti belum memenuhi kriteria'))
+    return tpConfirm('Tandai terunggah meski bukti belum memenuhi kriteria?', 'Cek otomatis: ' + esc(e.cek.alasan) + '. Penandaan ini tercatat atas nama Anda.', 'Ya, tandai terunggah', () => extApply(key, to, 'manual, bukti belum memenuhi kriteria'))
   }
   extApply(key, to, 'manual')
 }
@@ -2520,37 +2520,41 @@ document.addEventListener('submit', async (e) => {
       body: JSON.stringify({
         clientId: pr.id || clientName,
         clientName,
-        invoiceNumber: invoiceNo,
+        clientAddress: pr.address || '',
+        waNumber: waRaw,
+        invoiceNo,
         period,
         dueDate,
         notes,
-        items: [{ description: serviceLabel || 'Jasa Pengelolaan Media', qty: 1, unitPrice: amount, total: amount }],
+        items: [{ desc: serviceLabel || 'Jasa Pengelolaan Media', qty: 1, price: amount }],
       }),
     })
-      .then((r) => r.json().catch(() => ({})))
-      .then(async (d) => {
-        if (!d || !d.ok) {
+      .then((r) => r.json().catch(() => ({})).then((d) => ({ ok: r.ok, d })))
+      .then(async ({ ok, d }) => {
+        if (!ok || !d || !d.ok) {
           toast((d && d.error) || 'Gagal membuat Invoice PDF.')
           return
         }
-        const pdfLink = d.pdfPath || d.pdfUrl || ''
+        const invNoRes = (d.invoice && (d.invoice.invoiceNo || d.invoice.invoiceNumber)) || invoiceNo
+        const pdfLinkRaw = d.pdfPath || d.pdfUrl || ''
+        const pdfLink = typeof tpSafeMediaHref === 'function' ? tpSafeMediaHref(pdfLinkRaw) : safeNavHref(pdfLinkRaw, '')
         let waStatus = ''
         if (sendWa && waRaw) {
           const target = typeof PortalSchema !== 'undefined' && typeof PortalSchema.normalizeWaNumber === 'function' ? PortalSchema.normalizeWaNumber(waRaw) : waRaw
           if (target) {
-            const msg = `Halo tim ${clientName},\nBerikut Invoice resmi *${d.invoice.invoiceNumber}* periode ${period || 'bulan berjalan'} sebesar *${rp(d.invoice.total)}*${dueDate ? ` (jatuh tempo ${dueDate})` : ''}.\n\nUnduh PDF Invoice:\n${d.pdfUrl || pdfLink}\n\nTerima kasih atas kerja samanya.`
+            const msg = `Halo tim ${clientName},\nBerikut Invoice resmi *${invNoRes}* periode ${period || 'bulan berjalan'} sebesar *${rp(d.invoice.total)}*${dueDate ? ` (jatuh tempo ${dueDate})` : ''}.\n\nUnduh PDF Invoice:\n${d.pdfUrl || pdfLink}\n\nTerima kasih atas kerja samanya.`
             const waRes = await fetch('/api/fonnte/send', { method: 'POST', headers: hdrs, body: JSON.stringify({ target, message: msg }) }).then((r) => r.json().catch(() => ({}))).catch(() => ({}))
             waStatus = waRes && waRes.ok ? `Terkirim ke WA ${waRes.target || target}.` : (waRes.error || 'Gagal kirim WA.')
           }
         }
         if (resBox) {
           resBox.innerHTML = `<div class="tp-gs-res">
-            <strong>${ic('Check', 16)} Invoice PDF Berhasil Dibuat (${esc(d.invoice.invoiceNumber)})</strong>
+            <strong>${ic('Check', 16)} Invoice PDF Berhasil Dibuat (${esc(invNoRes)})</strong>
             ${pdfLink ? `<a class="tp-cal-ref-link" href="${esc(pdfLink)}" target="_blank" rel="noopener noreferrer">${ic('Download', 15)} Unduh / Buka Invoice PDF</a>` : ''}
             ${waStatus ? `<p class="tp-hint" style="margin:0">${esc(waStatus)}</p>` : ''}
           </div>`
         }
-        if (typeof tpLog === 'function') { tpLog('PIC', 'INVOICE KLIEN', `Membuat Invoice ${d.invoice.invoiceNumber} untuk ${clientName} (${rp(d.invoice.total)}).`); tpSave() }
+        if (typeof tpLog === 'function') { tpLog('PIC', 'INVOICE KLIEN', `Membuat Invoice ${invNoRes} untuk ${clientName} (${rp(d.invoice.total)}).`); tpSave() }
         toast('Invoice PDF siap' + (waStatus ? ' & diproses ke WA.' : '.'))
       })
       .catch(() => toast('Gagal menghubungi endpoint Invoice PDF.'))
@@ -2565,19 +2569,21 @@ document.addEventListener('submit', async (e) => {
     const targets = (picked.length ? picked : all)
       .map((p) => {
         const wa = typeof PortalSchema !== 'undefined' && typeof PortalSchema.normalizeWaNumber === 'function' ? PortalSchema.normalizeWaNumber(p.wa_number || p.phone || '') : (p.wa_number || p.phone || '')
-        return wa ? { target: wa, message: msgTpl.replace(/\{nama\}/gi, p.name) } : null
+        return wa ? { name: p.name, wa_number: wa, message: msgTpl.replace(/\{nama\}/gi, p.name) } : null
       })
       .filter(Boolean)
     if (!targets.length) return toast('Tidak ada calon klien dengan nomor WhatsApp valid.')
     const btn = f.querySelector('button[type="submit"]')
     if (btn) { btn.disabled = true; btn.textContent = 'Mengirim...' }
     const hdrs = Object.assign({ 'Content-Type': 'application/json' }, window.SBDB && typeof window.SBDB.buildAuthHeaders === 'function' ? window.SBDB.buildAuthHeaders() : {})
-    fetch('/api/fonnte/blast', { method: 'POST', headers: hdrs, body: JSON.stringify({ messages: targets }) })
-      .then((r) => r.json().catch(() => ({})))
-      .then((d) => {
-        if (!d || !d.ok) return toast((d && d.error) || 'Blast WA massal gagal.')
-        if (typeof tpLog === 'function') { tpLog('PIC', 'BLAST WA PROSPECT', `Mengirim WA massal ke ${d.sent || targets.length} calon klien via Fonnte.`); tpSave() }
-        tpCloseOverlay(true); toast(`Blast WA selesai: ${d.sent || 0} berhasil, ${d.failed || 0} gagal.`)
+    fetch('/api/fonnte/blast', { method: 'POST', headers: hdrs, body: JSON.stringify({ recipients: targets }) })
+      .then((r) => r.json().catch(() => ({})).then((d) => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (!ok || !d || !d.ok) return toast((d && d.error) || 'Blast WA massal gagal.')
+        const sent = Number(d.sentCount ?? d.sent ?? 0)
+        const failed = Number(d.failedCount ?? d.failed ?? 0)
+        if (typeof tpLog === 'function') { tpLog('PIC', 'BLAST WA PROSPECT', `Mengirim WA massal ke ${sent || targets.length} calon klien via Fonnte.`); tpSave() }
+        tpCloseOverlay(true); toast(`Blast WA selesai: ${sent} berhasil, ${failed} gagal.`)
       })
       .catch(() => toast('Gagal menghubungi server Fonnte.'))
       .finally(() => { if (btn) { btn.disabled = false; btn.textContent = 'Kirim Blast WA' } })
@@ -2587,22 +2593,24 @@ document.addEventListener('submit', async (e) => {
     const payroll = extComputePayroll()
     const selMap = EXT_UI.gajiSelected || {}
     const picked = payroll.byEmp.filter((r) => selMap[r.emp.id])
-    const messages = (picked.length ? picked : payroll.byEmp)
+    const recipients = (picked.length ? picked : payroll.byEmp)
       .map((r) => {
         const wa = typeof PortalSchema !== 'undefined' && typeof PortalSchema.normalizeWaNumber === 'function' ? PortalSchema.normalizeWaNumber(r.emp.wa_number || r.emp.phone || '') : (r.emp.wa_number || r.emp.phone || '')
-        return wa ? { target: wa, message: extBuildEmpPayrollMsg(r, tpl) } : null
+        return wa ? { name: r.emp.name, wa_number: wa, message: extBuildEmpPayrollMsg(r, tpl) } : null
       })
       .filter(Boolean)
-    if (!messages.length) return toast('Tidak ada nomor WhatsApp karyawan.')
+    if (!recipients.length) return toast('Tidak ada nomor WhatsApp karyawan.')
     const btn = f.querySelector('button[type="submit"]')
     if (btn) { btn.disabled = true; btn.textContent = 'Mengirim...' }
     const hdrs = Object.assign({ 'Content-Type': 'application/json' }, window.SBDB && typeof window.SBDB.buildAuthHeaders === 'function' ? window.SBDB.buildAuthHeaders() : {})
-    fetch('/api/fonnte/blast', { method: 'POST', headers: hdrs, body: JSON.stringify({ messages }) })
-      .then((r) => r.json().catch(() => ({})))
-      .then((d) => {
-        if (!d || !d.ok) return toast((d && d.error) || 'Blast WA gaji gagal.')
-        if (typeof tpLog === 'function') { tpLog('PIC', 'BLAST WA GAJI', `Mengirim slip gaji WhatsApp ke ${d.sent || messages.length} karyawan via Fonnte.`); tpSave() }
-        tpCloseOverlay(true); toast(`Blast slip gaji selesai: ${d.sent || 0} terkirim, ${d.failed || 0} gagal.`)
+    fetch('/api/fonnte/blast', { method: 'POST', headers: hdrs, body: JSON.stringify({ recipients }) })
+      .then((r) => r.json().catch(() => ({})).then((d) => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (!ok || !d || !d.ok) return toast((d && d.error) || 'Blast WA gaji gagal.')
+        const sent = Number(d.sentCount ?? d.sent ?? 0)
+        const failed = Number(d.failedCount ?? d.failed ?? 0)
+        if (typeof tpLog === 'function') { tpLog('PIC', 'BLAST WA GAJI', `Mengirim slip gaji WhatsApp ke ${sent || recipients.length} karyawan via Fonnte.`); tpSave() }
+        tpCloseOverlay(true); toast(`Blast slip gaji selesai: ${sent} terkirim, ${failed} gagal.`)
       })
       .catch(() => toast('Gagal menghubungi server Fonnte.'))
       .finally(() => { if (btn) { btn.disabled = false; btn.textContent = 'Blast Slip Gaji' } })

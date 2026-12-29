@@ -132,12 +132,15 @@ function tpPanelMateri() {
   const subLocked = typeof tpIsPicSubmissionLocked === 'function' && tpIsPicSubmissionLocked()
   const rows = list.map((s) => {
     const m = s.material
-    const mUrl = (m && m.url) || s.mediaUrl || ''
+    const rawMUrl = (m && m.url) || s.mediaUrl || ''
+    const mUrl = typeof tpSafeMediaHref === 'function' ? tpSafeMediaHref(rawMUrl) : safeSigSrc(rawMUrl)
+    const mThumb = typeof tpSafeMediaHref === 'function' ? tpSafeMediaHref((m && m.thumb) || rawMUrl) : safeSigSrc((m && m.thumb) || rawMUrl)
+    const mHdUrl = typeof tpSafeMediaHref === 'function' ? tpSafeMediaHref(s.hd_file_url || rawMUrl) : safeSigSrc(s.hd_file_url || rawMUrl)
     const isVid = m && ((m.type && String(m.type).startsWith('video/')) || /\.(mp4|webm|mov)(\?|$)/i.test(mUrl))
     const preview = m && isVid && mUrl
       ? `<video src="${esc(mUrl)}" class="tp-mat-thumb" muted playsinline preload="metadata"></video>`
-      : m && (m.thumb || mUrl)
-        ? `<img src="${esc(m.thumb || mUrl)}" alt="Pratinjau ${esc(m.name)}" class="tp-mat-thumb">`
+      : m && (mThumb || mUrl)
+        ? `<img src="${esc(mThumb || mUrl)}" alt="Pratinjau ${esc(m.name)}" class="tp-mat-thumb">`
         : `<span class="tp-mat-thumb tp-mat-thumb--none" aria-hidden="true">${ic('Image', 22)}</span>`
     const status = m
       ? tpChip('ok', 'Check', 'Materi terunggah')
@@ -153,7 +156,7 @@ function tpPanelMateri() {
           <label class="tp-btn tp-btn--ghost tp-file">${ic('FileUp', 18)} ${m ? 'Ganti materi' : 'Unggah materi'}
             <input type="file" class="tp-sr" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,application/pdf" data-tp-materi="${esc(s.id)}" aria-label="Unggah materi untuk ${esc(schedLbl)}"></label>
           ${m && mUrl ? `<button type="button" class="tp-btn tp-btn--ghost" data-tp-act="media-preview" data-url="${esc(mUrl)}" data-mime="${esc(m.type || '')}" data-title="${esc(m.name || schedLbl)}">${ic('Eye', 18)} Pratinjau</button>` : ''}
-          ${m && mUrl ? `<a class="tp-btn tp-btn--ghost" href="${esc(s.hd_file_url || mUrl)}" download="${esc(m.name || schedLbl)}" target="_blank" rel="noopener noreferrer">${ic('Download', 18)} Download HD</a>` : ''}
+          ${m && mHdUrl ? `<a class="tp-btn tp-btn--ghost" href="${esc(mHdUrl)}" download="${esc(m.name || schedLbl)}" target="_blank" rel="noopener noreferrer">${ic('Download', 18)} Download HD</a>` : ''}
           ${m ? `<button type="button" class="tp-btn tp-btn--ghost" data-tp-act="materi-clear" data-id="${esc(s.id)}">${ic('Trash2', 18)} Hapus materi</button>` : ''}
         </div>`
     return `<li class="tp-card tp-mat">

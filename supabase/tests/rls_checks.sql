@@ -37,12 +37,28 @@ insert into content_calendar (id,brand,date,title,pic_email) values
   ('t-c','BrandC',current_date,'C','pic1@test.id');
 insert into finance_records (id,title,amount) values ('t-f','Fin',1);
 insert into server_state (key,value) values ('t-secret','{"token":"x"}');
+insert into portal_records (id,scope,pic_email,payload) values
+  ('shared_ext_snapshot','ext_shared',null,'{"employees":[{"name":"Secret"}]}'),
+  ('shared_tp_snapshot','tp_shared',null,'{"scheduledPosts":[]}');
+insert into workspace_chats (id,room_id,sender_email,sender_name,message) values
+  ('ch-a','#klien-branda','clienta@test.id','CA','Halo A'),
+  ('ch-b','#klien-brandb','clientb@test.id','CB','Halo B'),
+  ('ch-g','#global-tim','pic1@test.id','Pic','Halo Global');
+insert into user_signatures (id,owner_email,label,signature_data_url) values
+  ('sig-dir','ariqoh@direktur.id','TTD Dir','data:image/png;base64,AA=='),
+  ('sig-pic','pic1@test.id','TTD Pic','data:image/png;base64,BB==');
 
 select pg_temp.ok('anon cannot read finance_records', pg_temp.cnt('anon',null,'select 1 from finance_records') <= 0);
 select pg_temp.ok('anon can read public landing_portfolios', pg_temp.cnt('anon',null,'select 1 from landing_portfolios') > 0);
 select pg_temp.ok('anon cannot read app_users', pg_temp.cnt('anon',null,'select 1 from app_users') <= 0);
 select pg_temp.ok('anon cannot read contact_inquiries', pg_temp.cnt('anon',null,'select 1 from contact_inquiries') <= 0);
+select pg_temp.ok('unlisted auth user cannot read content_calendar', pg_temp.cnt('authenticated','stranger@nowhere.test','select 1 from content_calendar') = 0);
+select pg_temp.ok('unlisted auth user cannot read clients', pg_temp.cnt('authenticated','stranger@nowhere.test','select 1 from clients') = 0);
+select pg_temp.ok('unlisted auth user cannot read portal_records', pg_temp.cnt('authenticated','stranger@nowhere.test','select 1 from portal_records') = 0);
 select pg_temp.ok('PIC cannot read finance_records', pg_temp.cnt('authenticated','pic1@test.id','select 1 from finance_records') = 0);
+select pg_temp.ok('PIC cannot read shared_ext_snapshot', pg_temp.cnt('authenticated','pic1@test.id',$$select 1 from portal_records where id='shared_ext_snapshot'$$) = 0);
+select pg_temp.ok('Client cannot read shared_ext_snapshot', pg_temp.cnt('authenticated','clienta@test.id',$$select 1 from portal_records where id='shared_ext_snapshot'$$) = 0);
+select pg_temp.ok('Secretary can read shared_ext_snapshot', pg_temp.cnt('authenticated','sekretaris@upsociety.id',$$select 1 from portal_records where id='shared_ext_snapshot'$$) = 1);
 select pg_temp.ok('Secretary can read finance_records', pg_temp.cnt('authenticated','sekretaris@upsociety.id','select 1 from finance_records') >= 1);
 select pg_temp.ok('Director can read finance_records', pg_temp.cnt('authenticated','ariqoh@direktur.id','select 1 from finance_records') >= 1);
 select pg_temp.ok('Client A sees own brand calendar', pg_temp.cnt('authenticated','clienta@test.id',$$select 1 from content_calendar where id='t-a'$$) = 1);
@@ -52,6 +68,11 @@ select pg_temp.ok('Multi-client user cannot see unassigned BrandC', pg_temp.cnt(
 select pg_temp.ok('Unregistered authenticated user cannot read content_calendar', pg_temp.cnt('authenticated','stranger@evil.id','select 1 from content_calendar') = 0);
 select pg_temp.ok('Unregistered authenticated user cannot read clients', pg_temp.cnt('authenticated','stranger@evil.id','select 1 from clients') = 0);
 select pg_temp.ok('Unregistered authenticated user cannot read app_users', pg_temp.cnt('authenticated','stranger@evil.id','select 1 from app_users') = 0);
+select pg_temp.ok('Client A sees own chat room & global', pg_temp.cnt('authenticated','clienta@test.id',$$select 1 from workspace_chats where id in ('ch-a','ch-g')$$) = 2);
+select pg_temp.ok('Client A cannot see Client B chat room', pg_temp.cnt('authenticated','clienta@test.id',$$select 1 from workspace_chats where id='ch-b'$$) = 0);
+select pg_temp.ok('PIC cannot read Director signature', pg_temp.cnt('authenticated','pic1@test.id',$$select 1 from user_signatures where id='sig-dir'$$) = 0);
+select pg_temp.ok('PIC can read own signature', pg_temp.cnt('authenticated','pic1@test.id',$$select 1 from user_signatures where id='sig-pic'$$) = 1);
+select pg_temp.ok('Director can read all signatures', pg_temp.cnt('authenticated','ariqoh@direktur.id','select 1 from user_signatures') >= 2);
 select pg_temp.ok('Client cannot read finance_records', pg_temp.cnt('authenticated','clienta@test.id','select 1 from finance_records') = 0);
 select pg_temp.ok('authenticated cannot read server_state', pg_temp.cnt('authenticated','ariqoh@direktur.id','select 1 from server_state') <= 0);
 select pg_temp.ok('anon cannot read server_state', pg_temp.cnt('anon',null,'select 1 from server_state') <= 0);

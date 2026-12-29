@@ -12,14 +12,14 @@ const stars = (n, size = 16) => [0, 1, 2, 3, 4].map((i) => ic('Star', size, '', 
 
 const EDITORIAL_IMAGES = {
   hero: A('hero-team-transparent.png'),
-  about: '/src/assets/images/about_creative_team_1796360889479.jpg',
-  fnb: '/src/assets/images/portfolio_fnb_campaign_1796360889341.jpg',
-  beauty: '/src/assets/images/portfolio_beauty_campaign_1796360889667.jpg',
-  trily: '/src/assets/images/portfolio_trily_lifestyle_1797243070468.jpg',
-  intowncell: '/src/assets/images/portfolio_intowncell_tech_1797243071172.jpg',
-  kominfo: '/src/assets/images/portfolio_kominfo_literacy_1797243071663.jpg',
-  alto: '/src/assets/images/portfolio_alto_urban_1797243072043.jpg',
-  studio: '/src/assets/images/portfolio_studio_production_1796360890934.jpg',
+  about: '/src/assets/images/about_creative_team_1796360889479.webp',
+  fnb: '/src/assets/images/portfolio_fnb_campaign_1796360889341.webp',
+  beauty: '/src/assets/images/portfolio_beauty_campaign_1796360889667.webp',
+  trily: '/src/assets/images/portfolio_trily_lifestyle_1797243070468.webp',
+  intowncell: '/src/assets/images/portfolio_intowncell_tech_1797243071172.webp',
+  kominfo: '/src/assets/images/portfolio_kominfo_literacy_1797243071663.webp',
+  alto: '/src/assets/images/portfolio_alto_urban_1797243072043.webp',
+  studio: '/src/assets/images/portfolio_studio_production_1796360890934.webp',
 }
 
 function mgEditorialPortfolioImg(rawUrl, idOrClient) {
@@ -295,7 +295,7 @@ function portfolioSection() {
         const clientLabel = p.client_name || p.client_brand || p.brand || ''
         const slug = String(clientLabel).toLowerCase().replace(/[^a-z0-9]+/g, '')
         const matchedBrand = brands.find((b) => b.slug === slug)
-        const fallbackHref = p.href || p.external_url || (matchedBrand ? '#/portofolio/' + matchedBrand.slug : '#kontak')
+        const fallbackHref = safeNavHref(p.href || p.external_url || (matchedBrand ? '#/portofolio/' + matchedBrand.slug : '#kontak'), '#kontak')
         const imgSrc = mgEditorialPortfolioImg(p.image_url, clientLabel || p.id)
         return {
           img: imgSrc,
@@ -328,7 +328,7 @@ function portfolioSection() {
         ${showcases.map((s, idx) => `
           <a href="${esc(s.href)}" class="group bento-card ${bentoSpan(idx)} flex flex-col overflow-hidden">
             <div class="relative h-56 overflow-hidden bg-slate-100 sm:h-64">
-              <img loading="lazy" decoding="async" referrerpolicy="no-referrer" src="${esc(s.img)}" alt="${esc(s.title)}" onerror="this.src='${EDITORIAL_IMAGES.studio}'" class="size-full object-cover transition duration-500 group-hover:scale-[1.03]" />
+              <img loading="lazy" decoding="async" referrerpolicy="no-referrer" src="${esc(s.img)}" alt="${esc(s.title)}" data-fallback-src="${esc(EDITORIAL_IMAGES.studio)}" class="size-full object-cover transition duration-500 group-hover:scale-[1.03]" />
             </div>
             <div class="flex flex-1 flex-col justify-between p-6 sm:p-7">
               <div>

@@ -1,4 +1,6 @@
 .data
+.aistudio
 tests
 supabase/tests
+audit-perbaikan
 *.md
