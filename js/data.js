@@ -530,15 +530,22 @@ const PORTAL_TO_CANONICAL_ROLE = {
   klien: 'Client',
 }
 
-/* Sesi yang disimpan: { id, name, full_name, avatar_url, employee_id, bio, email | username, brand, rbacRole }. id = 'klien' atau id jabatan PIC. */
+/* Sesi yang disimpan: { id, user_id, name, full_name, avatar_url, employee_id, bio, email | username, brand, brands, client_id, client_ids, rbacRole }. id = 'klien' atau id jabatan PIC. */
 function sessionFor(user) {
+  const normName = (v) => (typeof window !== 'undefined' && window.PortalSchema ? window.PortalSchema.normalizeClientName(v) : String(v || '').trim())
+  const normSlug = (v) => String(v || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '')
+  const rawBrands = Array.isArray(user.brands) ? user.brands.map(normName).filter(Boolean) : []
+  const rawClientIds = Array.isArray(user.client_ids) ? user.client_ids.map((x) => String(x || '').trim()).filter(Boolean) : []
+
   if (user.role === 'user' || user.rbacRole === 'Client') {
     const email = String(user.email || '').trim().toLowerCase()
-    const rawBrand = user.brand || CLIENT_BRANDS[email] || ''
-    const normBrand = typeof window !== 'undefined' && window.PortalSchema ? window.PortalSchema.normalizeClientName(rawBrand) : rawBrand
-    const clientId = String(user.client_id || (normBrand ? normBrand.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') : ''))
+    const primaryBrand = normName(user.brand || rawBrands[0] || CLIENT_BRANDS[email] || '')
+    const brands = rawBrands.length ? [...new Set(rawBrands)] : (primaryBrand ? [primaryBrand] : [])
+    const primaryClientId = String(user.client_id || rawClientIds[0] || (primaryBrand ? normSlug(primaryBrand) : ''))
+    const clientIds = rawClientIds.length ? [...new Set(rawClientIds)] : (primaryClientId ? [primaryClientId] : [])
     return {
       id: 'klien',
+      user_id: user.id || user.user_id || '',
       name: user.full_name || user.name,
       full_name: user.full_name || user.name || '',
       avatar_url: user.avatar_url || '',
@@ -546,8 +553,10 @@ function sessionFor(user) {
       bio: user.bio || '',
       wa_number: user.wa_number || '',
       email,
-      brand: normBrand,
-      client_id: clientId,
+      brand: primaryBrand,
+      brands,
+      client_id: primaryClientId,
+      client_ids: clientIds,
       rbacRole: 'Client',
       allowed_submenus: Array.isArray(user.allowed_submenus) ? user.allowed_submenus : null,
     }
@@ -556,8 +565,11 @@ function sessionFor(user) {
   const jobId = user.portal_role_id || CANONICAL_TO_PORTAL_ID[canonicalUpper] || PIC_ASSIGN[user.email] || PIC_ASSIGN[user.username] || ''
   const email = String(user.email || PIC_EMAIL_MAP[user.username] || PIC_EMAIL_MAP[jobId] || user.username || '').trim().toLowerCase()
   const rbacRole = (canonicalUpper && canonicalUpper !== 'PIC' ? user.rbacRole : '') || PORTAL_TO_CANONICAL_ROLE[jobId] || 'PIC'
+  const staffBrands = rawBrands.length ? [...new Set(rawBrands)] : (user.brand ? [normName(user.brand)] : [])
+  const staffClientIds = rawClientIds.length ? [...new Set(rawClientIds)] : (user.client_id ? [String(user.client_id)] : [])
   return {
     id: jobId,
+    user_id: user.id || user.user_id || '',
     name: user.full_name || user.name,
     full_name: user.full_name || user.name || '',
     avatar_url: user.avatar_url || '',
@@ -567,6 +579,10 @@ function sessionFor(user) {
     username: user.username || email,
     email,
     pic_email: email,
+    brand: staffBrands[0] || null,
+    brands: staffBrands,
+    client_id: staffClientIds[0] || '',
+    client_ids: staffClientIds,
     rbacRole,
     allowed_submenus: Array.isArray(user.allowed_submenus) ? user.allowed_submenus : null,
   }

@@ -165,16 +165,19 @@ function extEnsureStore(d) {
     } else if (d.clientProfiles.Neabeauty) {
       delete d.clientProfiles.Neabeauty
     }
-    const defProfiles = extSeedClientProfiles()
-    Object.keys(defProfiles).forEach((k) => {
-      if (!d.clientProfiles[k]) d.clientProfiles[k] = defProfiles[k]
-    })
+    if (!d._cloudHydrated) {
+      const defProfiles = extSeedClientProfiles()
+      Object.keys(defProfiles).forEach((k) => {
+        if (!d.clientProfiles[k]) d.clientProfiles[k] = defProfiles[k]
+      })
+    }
     Object.entries(d.clientProfiles).forEach(([k, p]) => {
       if (!p || typeof p !== 'object') return
       p.name = extNormClient(p.name || k)
       if (!p.status) p.status = 'ACTIVE'
       if (!Array.isArray(p.service_scopes) || !p.service_scopes.length) p.service_scopes = ['Integrasi Penuh']
-      p.service_scopes = [extNormScope(p.service_scopes[0])]
+      p.service_scopes = [...new Set(p.service_scopes.map(extNormScope).filter(Boolean))]
+      if (!p.service_scopes.length) p.service_scopes = ['Integrasi Penuh']
     })
   }
   return d
@@ -562,11 +565,14 @@ function extDataCommit() {
   EXT_UI.imp = null; extSave(); tpRefresh(); toast('Tersimpan ' + valid.length + ' baris dari ' + p.file + '.')
 }
 function extAllClients() {
-  const base = typeof TP_BRANDS !== 'undefined' ? TP_BRANDS : []
   const fromProfiles = Object.keys(EXT.clientProfiles || {})
+  const custom = (EXT.customClients || []).filter(Boolean)
+  if (EXT && EXT._cloudHydrated) {
+    return [...new Set([...fromProfiles, ...custom].map(extNormClient).filter(Boolean))]
+  }
+  const base = typeof TP_BRANDS !== 'undefined' ? TP_BRANDS : []
   const fromLetters = (EXT.letters && EXT.letters.klien ? EXT.letters.klien.map((x) => x.nama) : []).filter(Boolean)
   const fromSalaries = (EXT.clientSalaries || []).map((x) => x.clientName).filter(Boolean)
-  const custom = (EXT.customClients || []).filter(Boolean)
   return [...new Set([...base, ...fromProfiles, ...custom, ...fromLetters, ...fromSalaries].map(extNormClient).filter(Boolean))]
 }
 
@@ -939,6 +945,7 @@ function extPanelData() {
         <div class="tp-row-actions">
           <button type="button" class="tp-btn tp-btn--primary tp-btn--sm" data-tp-act="x-cli-invoice" data-id="${esc(selClient)}">${ic('FileText', 16)} Buat Invoice PDF &amp; Kirim WA</button>
           <button type="button" class="tp-btn tp-btn--ghost tp-btn--sm" data-tp-act="x-cli-profile" data-id="${esc(selClient)}">${ic('Pencil', 16)} Edit Profil Klien</button>
+          <button type="button" class="tp-btn tp-btn--bad tp-btn--sm" data-tp-act="x-cli-del" data-id="${esc(selClient)}">${ic('Trash2', 16)} Hapus Klien</button>
         </div>
       </div>
       <div class="x-scope-bar">
@@ -1047,11 +1054,15 @@ function extPanelInfoClient() {
   if (!isSA && !isCli && !isMc) {
     return tpEmpty('Halaman Informasi Client dibatasi untuk Direktur Utama, PIC Marketing Communication, dan Klien terkait.')
   }
-  const clients = extAllClients()
-  const selClient = isCli
-    ? extNormClient((TP_SESS && TP_SESS.brand) || '')
-    : (clients.includes(extNormClient(EXT_UI.infoClient || '')) ? extNormClient(EXT_UI.infoClient) : (clients[0] || ''))
-  if (!isCli && selClient) EXT_UI.infoClient = selClient
+  const allClients = extAllClients()
+  const myClientBrands = isCli
+    ? (window.PortalSchema && typeof window.PortalSchema.getUserAssignedBrands === 'function' ? window.PortalSchema.getUserAssignedBrands(TP_SESS) : (TP_SESS && TP_SESS.brand ? [extNormClient(TP_SESS.brand)] : []))
+    : allClients
+  const clients = myClientBrands
+  const selClient = clients.includes(extNormClient(EXT_UI.infoClient || ''))
+    ? extNormClient(EXT_UI.infoClient)
+    : (clients[0] || '')
+  if (selClient) EXT_UI.infoClient = selClient
   const pr = selClient ? extGetClientProfile(selClient) : null
   const canEditData = isSA || isMc
   const agg = (window.PortalSchema && typeof window.PortalSchema.aggregateClientCrossModuleMetrics === 'function')
@@ -1078,7 +1089,7 @@ function extPanelInfoClient() {
         <p class="tp-sub">Ringkasan informasi profil klien, metrik sinkron lintas modul, catatan rekomendasi, serta monitoring khusus untuk klien yang dipilih.</p>
       </div>
       <div class="tp-row-actions">
-        ${!isCli ? `<label class="tp-field" style="margin:0;min-width:210px">
+        ${(!isCli || clients.length > 1) ? `<label class="tp-field" style="margin:0;min-width:210px">
           <span class="tp-sr">Pilih klien</span>
           <select class="tp-input" data-x-filter="infoClient" aria-label="Pilih klien untuk Informasi Client">
             ${clients.map((c) => `<option value="${esc(c)}" ${c === selClient ? 'selected' : ''}>${esc(c)}</option>`).join('')}
@@ -1124,7 +1135,7 @@ function extPanelInfoClient() {
     </div>
     ${canEditData && selClient ? `
     <form class="tp-form" data-x-form="infocli-rek-add" data-client="${esc(selClient)}" style="margin:.65rem 0 1rem">
-      <div style="display:grid;grid-template-columns:165px 1fr auto;gap:.65rem;align-items:end">
+      <div class="x-info-form-rek">
         <div class="tp-field" style="margin:0"><label for="ic-rek-tgl">Tanggal</label>
           <input id="ic-rek-tgl" name="tanggal" type="date" class="tp-input" required value="${today}"></div>
         <div class="tp-field" style="margin:0"><label for="ic-rek-txt">Isi Rekomendasi Klien <span class="tp-req">(wajib)</span></label>
@@ -1140,7 +1151,7 @@ function extPanelInfoClient() {
             <td class="tabular-nums">${esc(r.tanggal || today)}</td>
             <td><strong>${esc(r.klien || selClient)}</strong></td>
             <td>${esc(r.rekomendasi)}</td>
-            ${canEditData ? `<td><button type="button" class="tp-ib tp-ib--bad" data-tp-act="x-infocli-rek-del" data-id="${esc(r.id || '')}" data-idx="${r._idx}">${ic('Trash2', 14)}<span>Hapus</span></button></td>` : ''}
+            ${canEditData ? `<td><div class="tp-row-actions tp-actions--tight"><button type="button" class="tp-ib tp-ib--edit" data-tp-act="x-infocli-rek-edit" data-id="${esc(r.id || '')}" data-idx="${r._idx}">${ic('Pencil', 14)}<span>Ubah</span></button><button type="button" class="tp-ib tp-ib--bad" data-tp-act="x-infocli-rek-del" data-id="${esc(r.id || '')}" data-idx="${r._idx}">${ic('Trash2', 14)}<span>Hapus</span></button></div></td>` : ''}
           </tr>`).join('') : `<tr><td colspan="${canEditData ? 4 : 3}">Belum ada rekomendasi untuk ${esc(selClient || 'klien ini')}.</td></tr>`}</tbody>
       </table>
     </div>
@@ -1155,7 +1166,7 @@ function extPanelInfoClient() {
     </div>
     ${canEditData && selClient ? `
     <form class="tp-form" data-x-form="infocli-mon-add" data-client="${esc(selClient)}" style="margin:.65rem 0 1rem">
-      <div style="display:grid;grid-template-columns:165px 1fr 160px auto;gap:.65rem;align-items:end">
+      <div class="x-info-form-mon">
         <div class="tp-field" style="margin:0"><label for="ic-mon-tgl">Tanggal</label>
           <input id="ic-mon-tgl" name="tanggal" type="date" class="tp-input" required value="${today}"></div>
         <div class="tp-field" style="margin:0"><label for="ic-mon-met">Nama Metrik <span class="tp-req">(wajib)</span></label>
@@ -1174,7 +1185,7 @@ function extPanelInfoClient() {
             <td><strong>${esc(r.klien || selClient)}</strong></td>
             <td>${esc(r.metrik)}</td>
             <td class="tabular-nums"><strong>${esc(r.nilai)}</strong></td>
-            ${canEditData ? `<td><button type="button" class="tp-ib tp-ib--bad" data-tp-act="x-infocli-mon-del" data-id="${esc(r.id || '')}" data-idx="${r._idx}">${ic('Trash2', 14)}<span>Hapus</span></button></td>` : ''}
+            ${canEditData ? `<td><div class="tp-row-actions tp-actions--tight"><button type="button" class="tp-ib tp-ib--edit" data-tp-act="x-infocli-mon-edit" data-id="${esc(r.id || '')}" data-idx="${r._idx}">${ic('Pencil', 14)}<span>Ubah</span></button><button type="button" class="tp-ib tp-ib--bad" data-tp-act="x-infocli-mon-del" data-id="${esc(r.id || '')}" data-idx="${r._idx}">${ic('Trash2', 14)}<span>Hapus</span></button></div></td>` : ''}
           </tr>`).join('') : `<tr><td colspan="${canEditData ? 5 : 4}">Belum ada data monitoring untuk ${esc(selClient || 'klien ini')}.</td></tr>`}</tbody>
       </table>
     </div>
@@ -2238,69 +2249,195 @@ Object.assign(TP_ACTS, {
       extSave(); tpRefresh(); toast('Data monitoring klien dihapus.')
     }, 'bad')
   },
+  'x-cli-del': (el) => {
+    if (!extCan('clientManage')) return toast('Hanya Super Admin yang dapat menghapus klien.')
+    const clientName = extNormClient(el.dataset.id || EXT_UI.selectedClient)
+    if (!clientName) return
+    const pr = extGetClientProfile(clientName)
+    const cid = (pr && pr.id) ? pr.id : clientName.toLowerCase().replace(/[^a-z0-9]+/g, '')
+    tpConfirm('Hapus klien permanen?', `Klien <strong>${esc(clientName)}</strong> akan dihapus secara permanen dari Supabase beserta relasinya pada akun user (<code>user_clients</code>). Data historis konten tetap aman.`, 'Ya, hapus klien', async () => {
+      if (window.SBDB && typeof window.SBDB.deleteClient === 'function') {
+        const res = await window.SBDB.deleteClient(cid)
+        if (res && res.ok === false && res.status && res.status !== 0 && res.status !== 404) {
+          return toast((res && res.error) || 'Gagal menghapus klien dari server.')
+        }
+      }
+      if (EXT.clientProfiles) delete EXT.clientProfiles[clientName]
+      EXT.customClients = (EXT.customClients || []).filter((c) => extNormClient(c).toLowerCase() !== clientName.toLowerCase())
+      EXT._cloudHydrated = true
+      if (typeof TP !== 'undefined' && Array.isArray(TP.appUsers)) {
+        TP.appUsers.forEach((u) => {
+          if (!u) return
+          if (Array.isArray(u.brands)) u.brands = u.brands.filter((b) => extNormClient(b).toLowerCase() !== clientName.toLowerCase())
+          if (Array.isArray(u.client_ids)) u.client_ids = u.client_ids.filter((x) => String(x || '').toLowerCase() !== cid.toLowerCase())
+          if (u.brand && extNormClient(u.brand).toLowerCase() === clientName.toLowerCase()) u.brand = (u.brands && u.brands[0]) || null
+          if (u.client_id && String(u.client_id).toLowerCase() === cid.toLowerCase()) u.client_id = (u.client_ids && u.client_ids[0]) || ''
+        })
+      }
+      const nextClients = extAllClients()
+      EXT_UI.selectedClient = nextClients[0] || ''
+      EXT_UI.infoClient = nextClients[0] || ''
+      if (typeof tpLog === 'function') { tpLog('PIC', 'HAPUS KLIEN', `Super Admin menghapus klien ${clientName}.`); tpSave() }
+      extSave(); tpRefresh(); toast(`Klien "${clientName}" berhasil dihapus permanen.`)
+    }, 'bad')
+  },
+  'x-infocli-rek-edit': (el) => {
+    const idx = Number(el.dataset.idx)
+    const item = EXT.data && Array.isArray(EXT.data.rekomendasi) ? EXT.data.rekomendasi[idx] : null
+    if (!item) return
+    tpOpen(`
+      <h2 id="tp-ov-title">Ubah Rekomendasi Klien</h2>
+      <form class="tp-form" data-x-form="infocli-rek-edit" data-idx="${idx}">
+        <div class="tp-field"><label for="ed-rek-tgl">Tanggal</label><input id="ed-rek-tgl" name="tanggal" type="date" class="tp-input" required value="${esc(item.tanggal || extToday())}"></div>
+        <div class="tp-field"><label for="ed-rek-txt">Isi Rekomendasi</label><textarea id="ed-rek-txt" name="rekomendasi" class="tp-input" rows="3" required>${esc(item.rekomendasi || '')}</textarea></div>
+        <div class="tp-form-actions"><button type="button" class="tp-btn tp-btn--ghost" data-tp-act="close">Batal</button><button type="submit" class="tp-btn tp-btn--primary">${ic('Check', 16)} Simpan</button></div>
+      </form>`)
+  },
+  'x-infocli-mon-edit': (el) => {
+    const idx = Number(el.dataset.idx)
+    const item = EXT.data && Array.isArray(EXT.data.monitoring) ? EXT.data.monitoring[idx] : null
+    if (!item) return
+    tpOpen(`
+      <h2 id="tp-ov-title">Ubah Monitoring Klien</h2>
+      <form class="tp-form" data-x-form="infocli-mon-edit" data-idx="${idx}">
+        <div class="tp-field"><label for="ed-mon-tgl">Tanggal</label><input id="ed-mon-tgl" name="tanggal" type="date" class="tp-input" required value="${esc(item.tanggal || extToday())}"></div>
+        <div class="tp-field"><label for="ed-mon-met">Nama Metrik</label><input id="ed-mon-met" name="metrik" class="tp-input" required value="${esc(item.metrik || '')}"></div>
+        <div class="tp-field"><label for="ed-mon-val">Nilai</label><input id="ed-mon-val" name="nilai" class="tp-input" required value="${esc(item.nilai || '')}"></div>
+        <div class="tp-form-actions"><button type="button" class="tp-btn tp-btn--ghost" data-tp-act="close">Batal</button><button type="submit" class="tp-btn tp-btn--primary">${ic('Check', 16)} Simpan</button></div>
+      </form>`)
+  },
 })
 
-document.addEventListener('submit', (e) => {
+document.addEventListener('submit', async (e) => {
   const f = e.target
   if (!(f instanceof HTMLFormElement) || !f.dataset.xForm) return
   e.preventDefault()
   const kind = f.dataset.xForm
   if (kind === 'client-add') {
-    if (!extCan('clientManage')) return toast('Hanya Direktur (SUPER_ADMIN) yang dapat menambah klien.')
+    if (!extCan('clientManage')) return toast('Hanya Super Admin yang dapat menambah klien.')
+    if (f.dataset.submitting === '1') return
     const name = extNormClient(f.elements.name.value || '')
     if (!name) return toast('Nama klien wajib diisi.')
-    const isBrandNew = !extAllClients().some((c) => c.toLowerCase() === name.toLowerCase())
-    if (isBrandNew) {
-      EXT.customClients = EXT.customClients || []
-      EXT.customClients.push(name)
-      if (window.PortalSchema && typeof window.PortalSchema.initCleanClientWorkspace === 'function') {
-        window.PortalSchema.initCleanClientWorkspace(name, EXT, typeof TP !== 'undefined' ? TP : null)
-      }
+    const rawWa = String((f.elements.wa_number && f.elements.wa_number.value) || (f.elements.phone && f.elements.phone.value) || '').trim()
+    const payload = {
+      name,
+      status: String((f.elements.status && f.elements.status.value) || 'ACTIVE') === 'PROSPECT' ? 'PROSPECT' : 'ACTIVE',
+      service_scopes: [extNormScope(f.elements.service_scopes && f.elements.service_scopes.value)],
+      email: String((f.elements.email && f.elements.email.value) || '').trim(),
+      phone: String((f.elements.phone && f.elements.phone.value) || '').trim(),
+      wa_number: typeof PortalSchema !== 'undefined' && typeof PortalSchema.normalizeWaNumber === 'function' ? (PortalSchema.normalizeWaNumber(rawWa) || rawWa) : rawWa,
+      address: String((f.elements.address && f.elements.address.value) || '').trim(),
+      pic_contact: String((f.elements.pic_contact && f.elements.pic_contact.value) || '').trim(),
+      brand_notes: String((f.elements.brand_notes && f.elements.brand_notes.value) || '').trim(),
+      operational_details: String((f.elements.operational_details && f.elements.operational_details.value) || '').trim(),
+      payroll_budget: Math.max(0, Number(f.elements.payroll_budget && f.elements.payroll_budget.value) || 0),
     }
-    const pr = extGetClientProfile(name)
-    pr.name = name
-    pr.status = String((f.elements.status && f.elements.status.value) || 'ACTIVE') === 'PROSPECT' ? 'PROSPECT' : 'ACTIVE'
-    pr.service_scopes = [extNormScope(f.elements.service_scopes && f.elements.service_scopes.value)]
-    pr.email = String((f.elements.email && f.elements.email.value) || '').trim()
-    pr.phone = String((f.elements.phone && f.elements.phone.value) || '').trim()
-    const rawWa = String((f.elements.wa_number && f.elements.wa_number.value) || pr.phone || '').trim()
-    pr.wa_number = typeof PortalSchema !== 'undefined' && typeof PortalSchema.normalizeWaNumber === 'function' ? (PortalSchema.normalizeWaNumber(rawWa) || rawWa) : rawWa
-    pr.address = String((f.elements.address && f.elements.address.value) || '').trim()
-    pr.pic_contact = String((f.elements.pic_contact && f.elements.pic_contact.value) || '').trim()
-    pr.brand_notes = String((f.elements.brand_notes && f.elements.brand_notes.value) || '').trim()
-    pr.operational_details = String((f.elements.operational_details && f.elements.operational_details.value) || '').trim()
-    pr.payroll_budget = Math.max(0, Number(f.elements.payroll_budget && f.elements.payroll_budget.value) || 0)
-    EXT_UI.selectedClient = name
-    EXT_UI.infoClient = name
-    if (typeof tpLog === 'function') { tpLog('PIC', 'KLIEN BARU', `${extWho()} menambahkan profil klien ${name}.`); tpSave() }
-    extSave(); tpCloseOverlay(true); tpRefresh(); toast('Profil klien "' + name + '" ditambahkan (ruang kerja bersih 0 data).')
+    f.dataset.submitting = '1'
+    try {
+      let savedClient = null
+      if (window.SBDB && typeof window.SBDB.createClient === 'function') {
+        const res = await window.SBDB.createClient(payload)
+        if (!res || (!res.ok && res.status && res.status !== 0)) {
+          return toast((res && res.error) || 'Gagal menambahkan klien ke server.')
+        }
+        savedClient = res.client || null
+      }
+      const isBrandNew = !extAllClients().some((c) => c.toLowerCase() === name.toLowerCase())
+      if (isBrandNew) {
+        EXT.customClients = EXT.customClients || []
+        EXT.customClients.push(name)
+        if (window.PortalSchema && typeof window.PortalSchema.initCleanClientWorkspace === 'function') {
+          window.PortalSchema.initCleanClientWorkspace(name, EXT, typeof TP !== 'undefined' ? TP : null)
+        }
+      }
+      const pr = extGetClientProfile(name)
+      Object.assign(pr, payload, savedClient ? { id: savedClient.id } : {})
+      EXT_UI.selectedClient = name
+      EXT_UI.infoClient = name
+      if (typeof tpLog === 'function') { tpLog('PIC', 'KLIEN BARU', `Super Admin menambahkan profil klien ${name}.`); tpSave() }
+      extSave(); tpCloseOverlay(true); tpRefresh(); toast('Profil klien "' + name + '" berhasil ditambahkan dan disimpan.')
+    } finally {
+      f.dataset.submitting = ''
+    }
   } else if (kind === 'client-profile') {
-    if (!extCan('clientManage')) return toast('Hanya Direktur (SUPER_ADMIN) yang dapat mengubah profil klien.')
+    if (!extCan('clientManage')) return toast('Hanya Super Admin yang dapat mengubah profil klien.')
+    if (f.dataset.submitting === '1') return
     const oldName = extNormClient(f.dataset.client || EXT_UI.selectedClient)
     const name = extNormClient(f.elements.name.value || '') || oldName
     const pr = extGetClientProfile(oldName)
-    pr.status = String((f.elements.status && f.elements.status.value) || 'ACTIVE') === 'PROSPECT' ? 'PROSPECT' : 'ACTIVE'
-    pr.service_scopes = [extNormScope(f.elements.service_scopes && f.elements.service_scopes.value)]
-    pr.email = String((f.elements.email && f.elements.email.value) || '').trim()
-    pr.phone = String((f.elements.phone && f.elements.phone.value) || '').trim()
-    const rawWa = String((f.elements.wa_number && f.elements.wa_number.value) || pr.phone || '').trim()
-    pr.wa_number = typeof PortalSchema !== 'undefined' && typeof PortalSchema.normalizeWaNumber === 'function' ? (PortalSchema.normalizeWaNumber(rawWa) || rawWa) : rawWa
-    pr.address = String((f.elements.address && f.elements.address.value) || '').trim()
-    pr.pic_contact = String((f.elements.pic_contact && f.elements.pic_contact.value) || '').trim()
-    pr.brand_notes = String((f.elements.brand_notes && f.elements.brand_notes.value) || '').trim()
-    pr.operational_details = String((f.elements.operational_details && f.elements.operational_details.value) || '').trim()
-    if (name !== oldName) {
-      pr.name = name
-      EXT.clientProfiles[name] = pr
-      delete EXT.clientProfiles[oldName]
-      if (Array.isArray(EXT.customClients)) {
-        const idx = EXT.customClients.indexOf(oldName)
-        if (idx >= 0) EXT.customClients[idx] = name
-      }
-      EXT_UI.selectedClient = name
+    const rawWa = String((f.elements.wa_number && f.elements.wa_number.value) || (f.elements.phone && f.elements.phone.value) || '').trim()
+    const patch = {
+      name,
+      status: String((f.elements.status && f.elements.status.value) || 'ACTIVE') === 'PROSPECT' ? 'PROSPECT' : 'ACTIVE',
+      service_scopes: [extNormScope(f.elements.service_scopes && f.elements.service_scopes.value)],
+      email: String((f.elements.email && f.elements.email.value) || '').trim(),
+      phone: String((f.elements.phone && f.elements.phone.value) || '').trim(),
+      wa_number: typeof PortalSchema !== 'undefined' && typeof PortalSchema.normalizeWaNumber === 'function' ? (PortalSchema.normalizeWaNumber(rawWa) || rawWa) : rawWa,
+      address: String((f.elements.address && f.elements.address.value) || '').trim(),
+      pic_contact: String((f.elements.pic_contact && f.elements.pic_contact.value) || '').trim(),
+      brand_notes: String((f.elements.brand_notes && f.elements.brand_notes.value) || '').trim(),
+      operational_details: String((f.elements.operational_details && f.elements.operational_details.value) || '').trim(),
     }
-    if (typeof tpLog === 'function') { tpLog('PIC', 'PROFIL KLIEN', `${extWho()} memperbarui profil klien ${pr.name}.`); tpSave() }
-    extSave(); tpCloseOverlay(true); tpRefresh(); toast('Profil klien diperbarui.')
+    f.dataset.submitting = '1'
+    try {
+      const cid = pr.id || oldName.toLowerCase().replace(/[^a-z0-9]+/g, '')
+      if (window.SBDB && typeof window.SBDB.updateClient === 'function') {
+        const res = await window.SBDB.updateClient(cid, patch)
+        if (res && !res.ok && res.status && res.status !== 0 && res.status !== 404) {
+          return toast((res && res.error) || 'Gagal memperbarui profil klien di server.')
+        }
+      }
+      Object.assign(pr, patch)
+      if (name !== oldName) {
+        EXT.clientProfiles[name] = pr
+        delete EXT.clientProfiles[oldName]
+        if (Array.isArray(EXT.customClients)) {
+          const idx = EXT.customClients.indexOf(oldName)
+          if (idx >= 0) EXT.customClients[idx] = name
+        }
+        // Keep local relational arrays synced when renaming client
+        ;(EXT.clientSalaries || []).forEach((s) => { if (s && extNormClient(s.clientName) === oldName) s.clientName = name })
+        if (typeof TP !== 'undefined' && TP) {
+          ;['scheduledPosts', 'postMetrics', 'liveSessions', 'kolCampaigns', 'kolDetails', 'visitSchedules', 'incidentTickets', 'uploads'].forEach((col) => {
+            if (Array.isArray(TP[col])) TP[col].forEach((r) => { if (r && extNormClient(r.brand) === oldName) r.brand = name })
+          })
+          ;(TP.appUsers || []).forEach((u) => {
+            if (!u) return
+            if (u.brand && extNormClient(u.brand) === oldName) u.brand = name
+            if (Array.isArray(u.brands)) u.brands = u.brands.map((b) => (extNormClient(b) === oldName ? name : b))
+          })
+        }
+        EXT_UI.selectedClient = name
+        EXT_UI.infoClient = name
+      }
+      if (typeof tpLog === 'function') { tpLog('PIC', 'PROFIL KLIEN', `Super Admin memperbarui profil klien ${pr.name}.`); tpSave() }
+      extSave(); tpCloseOverlay(true); tpRefresh(); toast('Profil klien berhasil diperbarui.')
+    } finally {
+      f.dataset.submitting = ''
+    }
+  } else if (kind === 'infocli-rek-edit') {
+    const idx = Number(f.dataset.idx)
+    const item = EXT.data && Array.isArray(EXT.data.rekomendasi) ? EXT.data.rekomendasi[idx] : null
+    if (!item) return
+    item.tanggal = String(f.elements.tanggal.value || item.tanggal).slice(0, 10)
+    item.rekomendasi = String(f.elements.rekomendasi.value || '').trim()
+    if (!item.rekomendasi) return toast('Isi rekomendasi wajib diisi.')
+    if (window.SBDB && typeof window.SBDB.upsertClientRecommendation === 'function') {
+      await window.SBDB.upsertClientRecommendation(item).catch(() => {})
+    }
+    extSave(); tpCloseOverlay(true); tpRefresh(); toast('Rekomendasi klien diperbarui.')
+  } else if (kind === 'infocli-mon-edit') {
+    const idx = Number(f.dataset.idx)
+    const item = EXT.data && Array.isArray(EXT.data.monitoring) ? EXT.data.monitoring[idx] : null
+    if (!item) return
+    item.tanggal = String(f.elements.tanggal.value || item.tanggal).slice(0, 10)
+    item.metrik = String(f.elements.metrik.value || '').trim()
+    item.nilai = String(f.elements.nilai.value || '').trim()
+    if (!item.metrik) return toast('Nama metrik wajib diisi.')
+    if (window.SBDB && typeof window.SBDB.upsertClientMonitoring === 'function') {
+      await window.SBDB.upsertClientMonitoring(item).catch(() => {})
+    }
+    extSave(); tpCloseOverlay(true); tpRefresh(); toast('Data monitoring klien diperbarui.')
   } else if (kind === 'client-pos-add') {
     if (!extCan('gajiInput')) return
     const clientName = f.dataset.client || EXT_UI.selectedClient

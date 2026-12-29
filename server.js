@@ -11,7 +11,7 @@ const PortalSchema = require('./js/portal-schema.js');
 const app = express();
 
 app.use('/api', async (req, res, next) => {
-  if (/^\/(health|supabase-config|front-config|events|inquiries|uploads)/.test(req.path)) return next();
+  if (!/^\/(portal-sync|fonnte|invoices|planner-feedback)/.test(req.path)) return next();
   await stateHydrate();
   return next();
 });
@@ -77,27 +77,180 @@ function getServiceRoleSupabase() {
   return createClient(getSupabaseUrl(), srvKey, { auth: { persistSession: false } });
 }
 
-async function authorizePortalMutation(req, { requireAdmin = false, requireSuperAdmin = false, requireFinance = false } = {}) {
-  const authHdr = String(req.headers.authorization || '');
-  const bearer = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
+function extractBearerToken(req) {
+  const authHdr = String((req && req.headers && req.headers.authorization) || '');
+  return authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
+}
+
+function getDbClient(req) {
+  return getServiceRoleSupabase() || getServerSupabase(extractBearerToken(req));
+}
+
+function normalizeRoleCode(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const low = s.toLowerCase();
+  if (low === 'super_admin' || low === 'direktur' || low === 'super admin') return 'SUPER_ADMIN';
+  if (low === 'sekretaris') return 'SEKRETARIS';
+  if (low === 'manajer' || low === 'manajer_operasional') return 'MANAJER_OPERASIONAL';
+  if (low === 'client' || low === 'klien') return 'Client';
+  if (low === 'graphic_design' || low === 'pic_desain') return 'GRAPHIC_DESIGN';
+  if (low === 'content_creator' || low === 'pic_konten' || low === 'talent_video') return 'CONTENT_CREATOR';
+  if (low === 'live' || low === 'pic_live') return 'LIVE';
+  if (low === 'kol' || low === 'pic_kol') return 'KOL';
+  if (low === 'admin_handling') return 'ADMIN_HANDLING';
+  if (low === 'marcom' || low === 'pic_mc') return 'MARCOM';
+  if (low === 'pic') return 'PIC';
+  return s.toUpperCase();
+}
+
+function defaultPortalRoleFor(role, fallback = 'pic_konten') {
+  const map = {
+    SUPER_ADMIN: 'direktur',
+    SEKRETARIS: 'sekretaris',
+    MANAJER_OPERASIONAL: 'manajer',
+    CONTENT_CREATOR: 'pic_konten',
+    GRAPHIC_DESIGN: 'pic_desain',
+    LIVE: 'pic_live',
+    KOL: 'pic_kol',
+    ADMIN_HANDLING: 'admin_handling',
+    MARCOM: 'pic_mc',
+    Client: 'klien',
+  };
+  return map[role] || fallback || 'pic_konten';
+}
+
+function slugClientId(name) {
+  return String(name || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 64);
+}
+
+function extractUserClientArrays(row, joinRows = [], clientMap = new Map()) {
+  const idSet = new Set();
+  const brandSet = new Set();
+  const addId = (cid) => {
+    const clean = String(cid || '').trim();
+    if (!clean) return;
+    idSet.add(clean);
+    const cObj = clientMap.get(clean.toLowerCase());
+    if (cObj && cObj.name) brandSet.add(cObj.name);
+  };
+  const addBrand = (b) => {
+    const clean = PortalSchema.normalizeClientName(b || '');
+    if (!clean) return;
+    brandSet.add(clean);
+    const slug = slugClientId(clean);
+    const cObj = clientMap.get(slug) || clientMap.get(clean.toLowerCase());
+    if (cObj && cObj.id) idSet.add(cObj.id);
+    else if (slug) idSet.add(slug);
+  };
+  if (Array.isArray(joinRows)) joinRows.forEach((j) => { if (j && j.client_id) addId(j.client_id); });
+  if (row && Array.isArray(row.client_ids)) row.client_ids.forEach(addId);
+  if (row && row.client_id) addId(row.client_id);
+  if (row && Array.isArray(row.brands)) row.brands.forEach(addBrand);
+  if (row && row.brand) addBrand(row.brand);
+  return {
+    client_ids: [...idSet],
+    brands: [...brandSet],
+  };
+}
+
+function canAuthAccessBrand(auth, brand, clientId = '') {
+  if (!auth || !auth.ok) return false;
+  if (auth.isSuperAdmin) return true;
+  const ids = (auth.assignedClientIds || []).map((x) => String(x || '').toLowerCase());
+  const brands = (auth.assignedBrands || []).map((x) => String(x || '').toLowerCase());
+  if (!auth.isClient && ids.length === 0 && brands.length === 0) return true;
+  const targetBrand = String(brand || '').trim().toLowerCase();
+  const targetSlug = slugClientId(brand || '');
+  const targetCid = String(clientId || '').trim().toLowerCase();
+  if (targetCid && ids.includes(targetCid)) return true;
+  if (targetBrand && brands.includes(targetBrand)) return true;
+  if (targetSlug && ids.includes(targetSlug)) return true;
+  return false;
+}
+
+async function authorizePortalMutation(req, { requireAdmin = false, requireSuperAdmin = false, requireFinance = false, allowClient = false } = {}) {
+  const bearer = extractBearerToken(req);
   if (bearer && isSupabaseConfigured()) {
     try {
-      const sb = getServerSupabase(bearer);
-      const userRes = await sb.auth.getUser(bearer);
-      const email = String((userRes && userRes.data && userRes.data.user && userRes.data.user.email) || '').toLowerCase();
-      if (!email) return { ok: false, status: 401, error: 'Sesi Supabase tidak valid.' };
-      const roleRes = await sb.from('app_users').select('role, portal_role_id, active').ilike('email', email).maybeSingle();
+      const sbUser = getServerSupabase(bearer);
+      const userRes = await sbUser.auth.getUser(bearer);
+      const authUser = userRes && userRes.data && userRes.data.user;
+      const email = String((authUser && authUser.email) || '').trim().toLowerCase();
+      const authUid = String((authUser && authUser.id) || '').trim();
+      if (!email) return { ok: false, status: 401, error: 'Sesi Supabase tidak valid atau sudah kedaluwarsa.' };
+
+      const db = getServiceRoleSupabase() || sbUser;
+      let roleRes = null;
+      if (authUid) {
+        roleRes = await db.from('app_users').select('*').eq('auth_user_id', authUid).maybeSingle();
+        if (roleRes && roleRes.error && /auth_user_id/i.test(String(roleRes.error.message || ''))) {
+          roleRes = null;
+        }
+      }
+      if (!roleRes || (!roleRes.data && !roleRes.error)) {
+        roleRes = await db.from('app_users').select('*').ilike('email', email).maybeSingle();
+      }
+      if (roleRes && roleRes.error) {
+        return { ok: false, status: 500, error: 'Gagal memverifikasi hak akses akun dari database.' };
+      }
       const row = roleRes && roleRes.data;
-      if (row && row.active === false) return { ok: false, status: 403, error: 'Akun dinonaktifkan.' };
-      const role = row ? String(row.role || '') : 'PIC';
-      if (role === 'Client') return { ok: false, status: 403, error: 'Klien tidak memiliki izin operasi ini.' };
-      if ((requireSuperAdmin || requireAdmin) && role !== 'SUPER_ADMIN') {
-        return { ok: false, status: 403, error: 'Operasi ini memerlukan otorisasi Direktur Utama (SUPER_ADMIN).' };
+      if (!row) {
+        return { ok: false, status: 403, error: 'Akun Anda tidak terdaftar dalam daftar akses portal.' };
       }
-      if (requireFinance && role !== 'SUPER_ADMIN' && role !== 'SEKRETARIS') {
-        return { ok: false, status: 403, error: 'Akses Pembayaran khusus untuk Direktur Utama atau Sekretaris.' };
+      if (row.active === false) {
+        return { ok: false, status: 403, error: 'Akun Anda telah dinonaktifkan.' };
       }
-      return { ok: true, email, role };
+
+      const role = normalizeRoleCode(row.role);
+      const isClient = role === 'Client';
+      const isSuperAdmin = role === 'SUPER_ADMIN';
+      const isSecretary = role === 'SEKRETARIS';
+
+      if (isClient && !allowClient) {
+        return { ok: false, status: 403, error: 'Klien tidak memiliki izin untuk operasi ini.' };
+      }
+      if ((requireSuperAdmin || requireAdmin) && !isSuperAdmin) {
+        return { ok: false, status: 403, error: 'Operasi administratif ini hanya diperbolehkan untuk Super Admin.' };
+      }
+      if (requireFinance && !isSuperAdmin && !isSecretary) {
+        return { ok: false, status: 403, error: 'Akses Pembayaran khusus untuk Super Admin atau Sekretaris.' };
+      }
+
+      // Hydrate assigned clients (many-to-many user_clients + legacy columns)
+      let joinRows = [];
+      let clientMap = new Map();
+      try {
+        const [ucRes, clRes] = await Promise.all([
+          row.id ? db.from('user_clients').select('client_id').eq('user_id', row.id) : Promise.resolve({ data: [] }),
+          db.from('clients').select('id, name').limit(300),
+        ]);
+        if (ucRes && !ucRes.error && Array.isArray(ucRes.data)) joinRows = ucRes.data;
+        if (clRes && !clRes.error && Array.isArray(clRes.data)) {
+          clRes.data.forEach((c) => {
+            if (!c) return;
+            if (c.id) clientMap.set(String(c.id).toLowerCase(), c);
+            if (c.name) clientMap.set(String(c.name).toLowerCase(), c);
+          });
+        }
+      } catch { /* user_clients migration may not yet be applied on older DB */ }
+      const { client_ids, brands } = extractUserClientArrays(row, joinRows, clientMap);
+
+      return {
+        ok: true,
+        email: String(row.email || email).toLowerCase(),
+        userId: row.id || null,
+        authUserId: authUid || row.auth_user_id || null,
+        role,
+        portalRoleId: row.portal_role_id || defaultPortalRoleFor(role),
+        isSuperAdmin,
+        isClient,
+        isSecretary,
+        assignedClientIds: client_ids,
+        assignedBrands: brands,
+        user: { ...row, client_ids, brands },
+        bearer,
+      };
     } catch {
       return { ok: false, status: 401, error: 'Verifikasi token Supabase gagal.' };
     }
@@ -106,24 +259,40 @@ async function authorizePortalMutation(req, { requireAdmin = false, requireSuper
   if (IS_PRODUCTION && process.env.ALLOW_HEADER_AUTH !== '1') {
     return { ok: false, status: 401, error: 'Autentikasi Supabase diperlukan (Bearer token).' };
   }
-  const portalUser = String(req.headers['x-portal-user'] || '').trim();
-  const portalRole = String(req.headers['x-portal-role'] || '').trim().toLowerCase();
+  const portalUser = String(req.headers['x-portal-user'] || '').trim().toLowerCase();
+  const portalRoleRaw = String(req.headers['x-portal-role'] || '').trim();
+  const portalRole = portalRoleRaw.toLowerCase();
   if (!portalUser || !portalRole) {
     return { ok: false, status: 401, error: 'Autentikasi portal diperlukan.' };
   }
-  if (portalRole === 'klien' || portalRole === 'client') {
+  const normRole = normalizeRoleCode(portalRoleRaw);
+  const isClient = normRole === 'Client';
+  const isSuperAdmin = normRole === 'SUPER_ADMIN';
+  const isSecretary = normRole === 'SEKRETARIS';
+  if (isClient && !allowClient) {
     return { ok: false, status: 403, error: 'Klien tidak diperbolehkan melakukan operasi ini.' };
   }
-  if (requireSuperAdmin && !['direktur', 'super_admin'].includes(portalRole)) {
-    return { ok: false, status: 403, error: 'Pengaturan ini hanya dapat diakses oleh Direktur Utama (SUPER_ADMIN).' };
+  if ((requireSuperAdmin || requireAdmin) && !isSuperAdmin) {
+    return { ok: false, status: 403, error: 'Operasi administratif ini hanya diperbolehkan untuk Super Admin.' };
   }
-  if (requireFinance && !['direktur', 'super_admin', 'sekretaris'].includes(portalRole)) {
-    return { ok: false, status: 403, error: 'Menu Pembayaran hanya dapat diakses oleh Direktur Utama atau Sekretaris.' };
+  if (requireFinance && !isSuperAdmin && !isSecretary) {
+    return { ok: false, status: 403, error: 'Menu Pembayaran hanya dapat diakses oleh Super Admin atau Sekretaris.' };
   }
-  if (requireAdmin && !['direktur', 'super_admin', 'manajer', 'manajer_operasional'].includes(portalRole)) {
-    return { ok: false, status: 403, error: 'Penghapusan berkas memerlukan akses Direktur atau Manajer Operasional.' };
-  }
-  return { ok: true, email: portalUser, role: portalRole };
+  return {
+    ok: true,
+    email: portalUser,
+    userId: null,
+    authUserId: null,
+    role: normRole,
+    portalRoleId: defaultPortalRoleFor(normRole),
+    isSuperAdmin,
+    isClient,
+    isSecretary,
+    assignedClientIds: [],
+    assignedBrands: [],
+    user: null,
+    bearer: '',
+  };
 }
 
 const ALLOWED_UPLOAD_MIMES = {
@@ -166,14 +335,16 @@ app.get('/vendor/supabase-js.js', (req, res) => {
 });
 
 app.get('/api/supabase-config', (req, res) => {
+  const configured = isSupabaseConfigured();
   const url = getSupabaseUrl();
-  const anonKey = getSupabaseAnonKey() || '<TEMPEL_PUBLISHABLE_ANON_KEY_DISINI>';
+  const rawKey = getSupabaseAnonKey();
+  const anonKey = configured && rawKey && !isPrivilegedKey(rawKey) ? rawKey : '';
   res.setHeader('Cache-Control', 'no-store');
   return res.json({
     url,
     anonKey,
     bucket: 'content-media',
-    configured: isSupabaseConfigured(),
+    configured,
   });
 });
 
@@ -192,6 +363,7 @@ app.get('/api/health', async (req, res) => {
       const checks = [
         { table: 'app_users', cols: 'email' },
         { table: 'clients', cols: 'id' },
+        { table: 'user_clients', cols: 'user_id,client_id' },
         { table: 'system_configs', cols: 'key,value' },
         { table: 'content_calendar', cols: 'id' },
         { table: 'media_assets', cols: 'id' },
@@ -199,6 +371,7 @@ app.get('/api/health', async (req, res) => {
         { table: 'contact_inquiries', cols: 'id' },
         { table: 'subsidiaries', cols: 'id' },
         { table: 'client_incidents', cols: 'id' },
+        { table: 'server_state', cols: 'key' },
       ];
       const results = await Promise.race([
         Promise.all(checks.map((c) => sb.from(c.table).select(c.cols).limit(1).then((r) => ({ ...c, r })))),
@@ -410,34 +583,38 @@ app.post('/api/inquiries', async (req, res) => {
 
 app.get('/api/planner-feedback', async (req, res) => {
   try {
+    const auth = await authorizePortalMutation(req, { allowClient: true });
+    if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const fbPath = path.resolve(DATA_DIR, 'planner-feedback.json');
     let list = [];
     if (fbPath.startsWith(DATA_DIR + path.sep) && fs.existsSync(fbPath)) {
       try { list = JSON.parse(fs.readFileSync(fbPath, 'utf8')); } catch { list = []; }
     }
     if (!Array.isArray(list)) list = [];
-    const sb = getServiceRoleSupabase() || getServerSupabase();
+    const sb = getDbClient(req);
     if (sb) {
       const r = await sb
         .from('content_calendar')
         .select('id, brand, client_feedback_email, client_feedback_brand, client_revision_note, client_feedback_note, client_feedback_at')
         .limit(200);
       if (!r.error && Array.isArray(r.data)) {
-        const byId = new Map(list.map((x) => [x.postId, x]));
-        r.data.forEach((row) => {
-          const note = (row && (row.client_feedback_note || row.client_revision_note)) || '';
-          if (row && row.id && note) {
-            byId.set(row.id, {
+        list = r.data
+          .map((row) => {
+            const note = (row && (row.client_feedback_note || row.client_revision_note)) || '';
+            if (!row || !row.id || !note) return null;
+            return {
               postId: row.id,
               email: row.client_feedback_email || '',
               clientBrand: row.client_feedback_brand || row.brand || '',
               revisionNote: note,
               updatedAt: row.client_feedback_at || new Date().toISOString(),
-            });
-          }
-        });
-        list = [...byId.values()];
+            };
+          })
+          .filter(Boolean);
       }
+    }
+    if (auth.isClient) {
+      list = list.filter((x) => canAuthAccessBrand(auth, x.clientBrand || ''));
     }
     res.setHeader('Cache-Control', 'no-store');
     return res.json({ ok: true, items: list });
@@ -449,12 +626,17 @@ app.get('/api/planner-feedback', async (req, res) => {
 
 app.post('/api/planner-feedback', async (req, res) => {
   try {
+    const auth = await authorizePortalMutation(req, { allowClient: true });
+    if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const val = PortalSchema.validatePlannerFeedback(req.body);
     if (!val.ok) return res.status(400).json({ error: val.error });
-    const rec = val.normalized;
+    const rec = { ...val.normalized, email: auth.email || val.normalized.email };
+    if (auth.isClient && rec.clientBrand && !canAuthAccessBrand(auth, rec.clientBrand)) {
+      return res.status(403).json({ error: 'Anda tidak memiliki izin memberi masukan pada brand ini.' });
+    }
     let mode = 'backend-file';
 
-    const sb = getServiceRoleSupabase() || getServerSupabase();
+    const sb = getDbClient(req);
     if (sb) {
       const up = await sb
         .from('content_calendar')
@@ -468,9 +650,8 @@ app.post('/api/planner-feedback', async (req, res) => {
         })
         .eq('id', rec.postId)
         .select('id');
-      if (!up.error && Array.isArray(up.data) && up.data.length) {
-        mode = 'supabase';
-      }
+      if (up.error) return res.status(500).json({ error: up.error.message || 'Gagal menyimpan catatan revisi ke Supabase.' });
+      if (Array.isArray(up.data) && up.data.length) mode = 'supabase';
     }
 
     const fbPath = path.resolve(DATA_DIR, 'planner-feedback.json');
@@ -482,7 +663,7 @@ app.post('/api/planner-feedback', async (req, res) => {
       if (idx >= 0) existing[idx] = rec;
       else existing.unshift(rec);
       fs.writeFileSync(fbPath, JSON.stringify(existing.slice(0, 500), null, 2));
-      await statePersist('planner-feedback.json', existing.slice(0, 500), '');
+      await statePersist('planner-feedback.json', existing.slice(0, 500), auth.email);
     }
 
     broadcastSyncEvent('planner_feedback', { postId: rec.postId });
@@ -490,6 +671,800 @@ app.post('/api/planner-feedback', async (req, res) => {
   } catch (err) {
     console.warn('[Planner Feedback POST]', err && err.message);
     return res.status(500).json({ error: 'Gagal menyimpan catatan revisi klien.' });
+  }
+});
+
+/* ---------- SUPER ADMIN ONLY: User / Admin Management (Supabase Auth + app_users + user_clients) ---------- */
+function dbErrStatus(err) {
+  const code = String((err && err.code) || '');
+  if (code === '42501') return 403;
+  if (code === '23505') return 409;
+  if (code === '23503' || code === '23514' || code === 'P0001') return 400;
+  return 500;
+}
+
+function sendDbError(res, err, fallback) {
+  const msg = String((err && err.message) || fallback || 'Terjadi kesalahan pada database.');
+  return res.status(dbErrStatus(err)).json({ ok: false, error: msg });
+}
+
+async function resolveClientsLookup(sb) {
+  const map = new Map();
+  if (!sb) return map;
+  try {
+    const r = await sb.from('clients').select('id, name').limit(500);
+    if (!r.error && Array.isArray(r.data)) {
+      r.data.forEach((c) => {
+        if (!c) return;
+        if (c.id) map.set(String(c.id).toLowerCase(), c);
+        if (c.name) map.set(String(c.name).toLowerCase(), c);
+      });
+    }
+  } catch { /* ignore */ }
+  return map;
+}
+
+function normalizeSelectedClients(rawIds, rawBrands, clientMap) {
+  const idList = [];
+  const brandList = [];
+  const seenIds = new Set();
+  const seenBrands = new Set();
+  const pushPair = (cid, bname) => {
+    const cleanId = String(cid || '').trim();
+    const cleanBrand = PortalSchema.normalizeClientName(bname || '');
+    if (cleanId && !seenIds.has(cleanId.toLowerCase())) {
+      seenIds.add(cleanId.toLowerCase());
+      idList.push(cleanId);
+    }
+    if (cleanBrand && !seenBrands.has(cleanBrand.toLowerCase())) {
+      seenBrands.add(cleanBrand.toLowerCase());
+      brandList.push(cleanBrand);
+    }
+  };
+  const inIds = Array.isArray(rawIds) ? rawIds : (rawIds ? [rawIds] : []);
+  const inBrands = Array.isArray(rawBrands) ? rawBrands : (rawBrands ? [rawBrands] : []);
+  inIds.forEach((x) => {
+    const s = String(x || '').trim();
+    if (!s) return;
+    const hit = clientMap.get(s.toLowerCase()) || clientMap.get(slugClientId(s));
+    if (hit) pushPair(hit.id, hit.name);
+    else pushPair(slugClientId(s) || s, s);
+  });
+  inBrands.forEach((x) => {
+    const s = PortalSchema.normalizeClientName(x || '');
+    if (!s) return;
+    const hit = clientMap.get(s.toLowerCase()) || clientMap.get(slugClientId(s));
+    if (hit) pushPair(hit.id, hit.name);
+    else pushPair(slugClientId(s), s);
+  });
+  return {
+    client_ids: idList,
+    brands: brandList,
+    primary_client_id: idList[0] || '',
+    primary_brand: brandList[0] || null,
+  };
+}
+
+async function syncUserClientsJoin(sb, userId, clientIds, clientMap) {
+  if (!sb || !userId) return { ok: true };
+  try {
+    const delRes = await sb.from('user_clients').delete().eq('user_id', userId);
+    if (delRes && delRes.error) {
+      if (/could not find the table|does not exist/i.test(String(delRes.error.message || ''))) return { ok: true, skipped: true };
+      return { ok: false, error: delRes.error };
+    }
+    const validIds = [...new Set((clientIds || []).map((id) => {
+      const hit = clientMap.get(String(id || '').toLowerCase());
+      return hit ? hit.id : null;
+    }).filter(Boolean))];
+    if (validIds.length) {
+      const insRes = await sb.from('user_clients').insert(validIds.map((cid) => ({ user_id: userId, client_id: cid })));
+      if (insRes && insRes.error) return { ok: false, error: insRes.error };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err };
+  }
+}
+
+async function findAuthUserByEmail(adminSb, email) {
+  if (!adminSb || !adminSb.auth || !adminSb.auth.admin) return null;
+  const target = String(email || '').trim().toLowerCase();
+  if (!target) return null;
+  try {
+    let page = 1;
+    while (page <= 10) {
+      const r = await adminSb.auth.admin.listUsers({ page, perPage: 200 });
+      const users = (r && r.data && Array.isArray(r.data.users)) ? r.data.users : [];
+      const hit = users.find((u) => String((u && u.email) || '').toLowerCase() === target);
+      if (hit) return hit;
+      if (users.length < 200) break;
+      page += 1;
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+async function countOtherActiveSuperAdmins(sb, excludeId) {
+  const r = await sb.from('app_users').select('id').eq('role', 'SUPER_ADMIN').eq('active', true);
+  if (r.error) throw r.error;
+  return (r.data || []).filter((u) => String(u.id) !== String(excludeId)).length;
+}
+
+app.get('/api/admin/users', async (req, res) => {
+  try {
+    const auth = await authorizePortalMutation(req, { requireSuperAdmin: true });
+    if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+    const sb = getDbClient(req);
+    if (!sb) return res.status(503).json({ ok: false, error: 'Database Supabase belum terkonfigurasi.' });
+    const [uRes, ucRes, clientMap] = await Promise.all([
+      sb.from('app_users').select('*').order('created_at', { ascending: true }).limit(500),
+      sb.from('user_clients').select('user_id, client_id').limit(2000).then((r) => (r.error ? { data: [] } : r)),
+      resolveClientsLookup(sb),
+    ]);
+    if (uRes.error) return sendDbError(res, uRes.error, 'Gagal memuat daftar user.');
+    const joinByUser = new Map();
+    (ucRes.data || []).forEach((j) => {
+      if (!j || !j.user_id) return;
+      if (!joinByUser.has(j.user_id)) joinByUser.set(j.user_id, []);
+      joinByUser.get(j.user_id).push(j);
+    });
+    const users = (uRes.data || []).map((u) => {
+      const { client_ids, brands } = extractUserClientArrays(u, joinByUser.get(u.id) || [], clientMap);
+      return {
+        ...u,
+        client_ids,
+        brands,
+        client_id: u.client_id || client_ids[0] || '',
+        brand: u.brand || brands[0] || null,
+      };
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ ok: true, users });
+  } catch (err) {
+    console.warn('[Admin Users GET]', err && err.message);
+    return res.status(500).json({ ok: false, error: 'Gagal memuat daftar akun.' });
+  }
+});
+
+app.post('/api/admin/users', async (req, res) => {
+  try {
+    const auth = await authorizePortalMutation(req, { requireSuperAdmin: true });
+    if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+    const adminSb = getServiceRoleSupabase();
+    if (!adminSb) {
+      return res.status(503).json({
+        ok: false,
+        error: 'SUPABASE_SERVICE_ROLE_KEY belum terkonfigurasi di server. Operasi pembuatan akun Supabase Auth membutuhkan service role key di server.',
+      });
+    }
+    const b = req.body && typeof req.body === 'object' ? req.body : {};
+    const email = String(b.email || '').trim().toLowerCase().slice(0, 160);
+    const name = String(b.name || b.full_name || '').trim().slice(0, 120);
+    const fullName = String(b.full_name || name).trim().slice(0, 140);
+    const password = String(b.password || '');
+    const role = normalizeRoleCode(b.role || 'PIC');
+    const validRoles = ['SUPER_ADMIN', 'SEKRETARIS', 'MANAJER_OPERASIONAL', 'GRAPHIC_DESIGN', 'CONTENT_CREATOR', 'LIVE', 'KOL', 'ADMIN_HANDLING', 'MARCOM', 'PIC', 'Client'];
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ ok: false, error: 'Format email tidak valid.' });
+    }
+    if (!name) return res.status(400).json({ ok: false, error: 'Nama akun wajib diisi.' });
+    if (!validRoles.includes(role)) return res.status(400).json({ ok: false, error: 'Role akun tidak valid.' });
+    if (password.length < 8) {
+      return res.status(400).json({ ok: false, error: 'Password minimal 8 karakter untuk membuat akun baru.' });
+    }
+
+    const dup = await adminSb.from('app_users').select('id, email').ilike('email', email).maybeSingle();
+    if (dup.error) return sendDbError(res, dup.error, 'Gagal memeriksa duplikasi email.');
+    if (dup.data) return res.status(409).json({ ok: false, error: `Email ${email} sudah terdaftar di sistem.` });
+
+    const portalRoleId = String(b.portal_role_id || defaultPortalRoleFor(role)).trim().slice(0, 40);
+    const clientMap = await resolveClientsLookup(adminSb);
+    const rawIds = Array.isArray(b.client_ids) ? b.client_ids : (b.client_id ? [b.client_id] : []);
+    const rawBrands = Array.isArray(b.brands) ? b.brands : (b.brand ? [b.brand] : []);
+    const sel = normalizeSelectedClients(rawIds, rawBrands, clientMap);
+
+    // Create account in Supabase Auth (server-side Admin API: does NOT affect Super Admin session!)
+    let authUserId = null;
+    let createdAuthNow = false;
+    if (adminSb.auth && adminSb.auth.admin && typeof adminSb.auth.admin.createUser === 'function') {
+      const authCreate = await adminSb.auth.admin.createUser({
+        email,
+        password,
+        email_confirm: true,
+        app_metadata: { role, portal_role_id: portalRoleId },
+        user_metadata: { name, full_name: fullName },
+      });
+      if (authCreate.error) {
+        const emsg = String(authCreate.error.message || '');
+        if (/already been registered|already exists/i.test(emsg)) {
+          const existingAuth = await findAuthUserByEmail(adminSb, email);
+          if (existingAuth && existingAuth.id) {
+            const upd = await adminSb.auth.admin.updateUserById(existingAuth.id, {
+              password,
+              email_confirm: true,
+              app_metadata: { role, portal_role_id: portalRoleId },
+              user_metadata: { name, full_name: fullName },
+            });
+            if (upd.error) return res.status(400).json({ ok: false, error: `Akun Auth sudah ada dan gagal diperbarui: ${upd.error.message}` });
+            authUserId = existingAuth.id;
+          } else {
+            return res.status(409).json({ ok: false, error: 'Email sudah terdaftar di Supabase Auth.' });
+          }
+        } else {
+          return res.status(400).json({ ok: false, error: `Gagal membuat akun Supabase Auth: ${emsg}` });
+        }
+      } else if (authCreate.data && authCreate.data.user && authCreate.data.user.id) {
+        authUserId = authCreate.data.user.id;
+        createdAuthNow = true;
+      }
+    }
+
+    const now = new Date().toISOString();
+    const record = {
+      ...(authUserId ? { id: authUserId, auth_user_id: authUserId } : {}),
+      email,
+      name,
+      full_name: fullName,
+      avatar_url: PortalSchema.safeProfileImageUrl(b.avatar_url || ''),
+      employee_id: String(b.employee_id || '').trim().slice(0, 60),
+      bio: String(b.bio || '').trim().slice(0, 600),
+      role,
+      portal_role_id: portalRoleId,
+      client_id: sel.primary_client_id,
+      client_ids: sel.client_ids,
+      brand: sel.primary_brand,
+      brands: sel.brands,
+      position_title: String(b.position_title || '').trim().slice(0, 120) || null,
+      wa_number: String(b.wa_number || '').trim().slice(0, 40),
+      allowed_submenus: Array.isArray(b.allowed_submenus) ? b.allowed_submenus : [],
+      active: b.active !== false,
+      updated_at: now,
+    };
+
+    let ins = await adminSb.from('app_users').insert(record).select('*').single();
+    if (ins.error && /column .* does not exist/i.test(String(ins.error.message || ''))) {
+      // Fallback if 00011 columns aren't applied yet on an older DB
+      const legacyRecord = { ...record };
+      delete legacyRecord.auth_user_id;
+      delete legacyRecord.client_ids;
+      delete legacyRecord.brands;
+      ins = await adminSb.from('app_users').insert(legacyRecord).select('*').single();
+    }
+    if (ins.error) {
+      if (createdAuthNow && authUserId && adminSb.auth && adminSb.auth.admin) {
+        try { await adminSb.auth.admin.deleteUser(authUserId); } catch { /* rollback best effort */ }
+      }
+      return sendDbError(res, ins.error, 'Gagal menyimpan profil user ke database.');
+    }
+
+    const saved = ins.data;
+    const joinRes = await syncUserClientsJoin(adminSb, saved.id, sel.client_ids, clientMap);
+    if (!joinRes.ok) {
+      console.warn('[Admin Users POST] user_clients sync warning:', joinRes.error && joinRes.error.message);
+    }
+    broadcastSyncEvent('app_users', { action: 'create', id: saved.id, email });
+    return res.status(201).json({
+      ok: true,
+      user: { ...saved, client_ids: sel.client_ids, brands: sel.brands },
+    });
+  } catch (err) {
+    console.warn('[Admin Users POST]', err && err.message);
+    return res.status(500).json({ ok: false, error: 'Gagal menambahkan akun baru.' });
+  }
+});
+
+async function handleAdminUserUpdate(req, res) {
+  try {
+    const auth = await authorizePortalMutation(req, { requireSuperAdmin: true });
+    if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+    const adminSb = getServiceRoleSupabase();
+    if (!adminSb) {
+      return res.status(503).json({ ok: false, error: 'SUPABASE_SERVICE_ROLE_KEY belum terkonfigurasi di server.' });
+    }
+    const targetParam = decodeURIComponent(String(req.params.id || '').trim());
+    if (!targetParam) return res.status(400).json({ ok: false, error: 'ID atau email akun wajib diisi.' });
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetParam);
+    const curRes = isUuid
+      ? await adminSb.from('app_users').select('*').eq('id', targetParam).maybeSingle()
+      : await adminSb.from('app_users').select('*').ilike('email', targetParam).maybeSingle();
+    if (curRes.error) return sendDbError(res, curRes.error, 'Gagal mengambil data akun.');
+    const cur = curRes.data;
+    if (!cur) return res.status(404).json({ ok: false, error: 'Akun tidak ditemukan.' });
+
+    const b = req.body && typeof req.body === 'object' ? req.body : {};
+    const nextEmail = String(b.email != null ? b.email : cur.email).trim().toLowerCase().slice(0, 160);
+    const nextRole = b.role != null ? normalizeRoleCode(b.role) : normalizeRoleCode(cur.role);
+    const nextActive = b.active !== undefined ? Boolean(b.active) : cur.active !== false;
+    const validRoles = ['SUPER_ADMIN', 'SEKRETARIS', 'MANAJER_OPERASIONAL', 'GRAPHIC_DESIGN', 'CONTENT_CREATOR', 'LIVE', 'KOL', 'ADMIN_HANDLING', 'MARCOM', 'PIC', 'Client'];
+    if (!nextEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+      return res.status(400).json({ ok: false, error: 'Format email tidak valid.' });
+    }
+    if (!validRoles.includes(nextRole)) return res.status(400).json({ ok: false, error: 'Role akun tidak valid.' });
+
+    // Prevent demoting or deactivating the last active SUPER_ADMIN
+    if (normalizeRoleCode(cur.role) === 'SUPER_ADMIN' && cur.active !== false && (nextRole !== 'SUPER_ADMIN' || !nextActive)) {
+      const others = await countOtherActiveSuperAdmins(adminSb, cur.id);
+      if (others < 1) {
+        return res.status(403).json({ ok: false, error: 'Tidak dapat menurunkan role atau menonaktifkan Super Admin terakhir.' });
+      }
+    }
+
+    // Check email collision if email changed
+    if (nextEmail !== String(cur.email || '').toLowerCase()) {
+      const dup = await adminSb.from('app_users').select('id').ilike('email', nextEmail).neq('id', cur.id).maybeSingle();
+      if (dup.error) return sendDbError(res, dup.error, 'Gagal memeriksa duplikasi email.');
+      if (dup.data) return res.status(409).json({ ok: false, error: `Email ${nextEmail} sudah digunakan akun lain.` });
+    }
+
+    const nextName = String(b.name != null ? b.name : cur.name).trim().slice(0, 120) || cur.name;
+    const nextFullName = String(b.full_name != null ? b.full_name : (cur.full_name || nextName)).trim().slice(0, 140);
+    const nextPortalRole = String(b.portal_role_id != null ? b.portal_role_id : (b.role != null ? defaultPortalRoleFor(nextRole) : cur.portal_role_id)).trim().slice(0, 40);
+    const password = String(b.password || '');
+    if (password && password.length < 8) {
+      return res.status(400).json({ ok: false, error: 'Password baru minimal 8 karakter.' });
+    }
+
+    // Sync Supabase Auth user (password/email/role/ban)
+    let authUserId = cur.auth_user_id || null;
+    if (adminSb.auth && adminSb.auth.admin) {
+      if (!authUserId) {
+        const found = await findAuthUserByEmail(adminSb, cur.email);
+        if (found && found.id) authUserId = found.id;
+      }
+      if (authUserId) {
+        const authPatch = {
+          email: nextEmail,
+          app_metadata: { role: nextRole, portal_role_id: nextPortalRole },
+          user_metadata: { name: nextName, full_name: nextFullName },
+          ban_duration: nextActive ? 'none' : '876000h',
+        };
+        if (password) authPatch.password = password;
+        const authUpd = await adminSb.auth.admin.updateUserById(authUserId, authPatch);
+        if (authUpd.error) {
+          return res.status(400).json({ ok: false, error: `Gagal memperbarui akun Supabase Auth: ${authUpd.error.message}` });
+        }
+      } else if (password) {
+        const authCreate = await adminSb.auth.admin.createUser({
+          email: nextEmail,
+          password,
+          email_confirm: true,
+          app_metadata: { role: nextRole, portal_role_id: nextPortalRole },
+          user_metadata: { name: nextName, full_name: nextFullName },
+        });
+        if (authCreate.error) {
+          return res.status(400).json({ ok: false, error: `Gagal membuat kredensial Supabase Auth: ${authCreate.error.message}` });
+        }
+        authUserId = authCreate.data && authCreate.data.user ? authCreate.data.user.id : null;
+      }
+    }
+
+    const clientMap = await resolveClientsLookup(adminSb);
+    const hasClientPayload = b.client_ids !== undefined || b.brands !== undefined || b.client_id !== undefined || b.brand !== undefined;
+    let sel;
+    if (hasClientPayload) {
+      const rawIds = b.client_ids !== undefined ? b.client_ids : (b.client_id ? [b.client_id] : []);
+      const rawBrands = b.brands !== undefined ? b.brands : (b.brand ? [b.brand] : []);
+      sel = normalizeSelectedClients(rawIds, rawBrands, clientMap);
+    } else {
+      const existingJoin = await adminSb.from('user_clients').select('client_id').eq('user_id', cur.id).then((r) => (r.error ? [] : (r.data || [])));
+      const extracted = extractUserClientArrays(cur, existingJoin, clientMap);
+      sel = {
+        client_ids: extracted.client_ids,
+        brands: extracted.brands,
+        primary_client_id: extracted.client_ids[0] || '',
+        primary_brand: extracted.brands[0] || null,
+      };
+    }
+
+    const patch = {
+      email: nextEmail,
+      name: nextName,
+      full_name: nextFullName,
+      role: nextRole,
+      portal_role_id: nextPortalRole,
+      active: nextActive,
+      client_id: sel.primary_client_id,
+      client_ids: sel.client_ids,
+      brand: sel.primary_brand,
+      brands: sel.brands,
+      position_title: b.position_title !== undefined ? (String(b.position_title || '').trim().slice(0, 120) || null) : cur.position_title,
+      wa_number: b.wa_number !== undefined ? String(b.wa_number || '').trim().slice(0, 40) : cur.wa_number,
+      employee_id: b.employee_id !== undefined ? String(b.employee_id || '').trim().slice(0, 60) : cur.employee_id,
+      bio: b.bio !== undefined ? String(b.bio || '').trim().slice(0, 600) : cur.bio,
+      avatar_url: b.avatar_url !== undefined ? PortalSchema.safeProfileImageUrl(b.avatar_url || '') : cur.avatar_url,
+      allowed_submenus: Array.isArray(b.allowed_submenus) ? b.allowed_submenus : cur.allowed_submenus,
+      ...(authUserId ? { auth_user_id: authUserId } : {}),
+      updated_at: new Date().toISOString(),
+    };
+
+    let upd = await adminSb.from('app_users').update(patch).eq('id', cur.id).select('*').single();
+    if (upd.error && /column .* does not exist/i.test(String(upd.error.message || ''))) {
+      const legacyPatch = { ...patch };
+      delete legacyPatch.auth_user_id;
+      delete legacyPatch.client_ids;
+      delete legacyPatch.brands;
+      upd = await adminSb.from('app_users').update(legacyPatch).eq('id', cur.id).select('*').single();
+    }
+    if (upd.error) return sendDbError(res, upd.error, 'Gagal memperbarui data akun.');
+
+    if (hasClientPayload) {
+      const joinRes = await syncUserClientsJoin(adminSb, cur.id, sel.client_ids, clientMap);
+      if (!joinRes.ok) return sendDbError(res, joinRes.error, 'Gagal memperbarui relasi klien akun.');
+    }
+
+    broadcastSyncEvent('app_users', { action: 'update', id: cur.id, email: nextEmail });
+    return res.json({
+      ok: true,
+      user: { ...upd.data, client_ids: sel.client_ids, brands: sel.brands },
+    });
+  } catch (err) {
+    console.warn('[Admin Users PATCH]', err && err.message);
+    return res.status(500).json({ ok: false, error: 'Gagal memperbarui akun.' });
+  }
+}
+
+app.patch('/api/admin/users/:id', handleAdminUserUpdate);
+app.put('/api/admin/users/:id', handleAdminUserUpdate);
+
+app.delete('/api/admin/users/:id', async (req, res) => {
+  try {
+    const auth = await authorizePortalMutation(req, { requireSuperAdmin: true });
+    if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+    const adminSb = getServiceRoleSupabase();
+    if (!adminSb) {
+      return res.status(503).json({ ok: false, error: 'SUPABASE_SERVICE_ROLE_KEY belum terkonfigurasi di server.' });
+    }
+    const targetParam = decodeURIComponent(String(req.params.id || '').trim());
+    if (!targetParam) return res.status(400).json({ ok: false, error: 'ID atau email akun wajib diisi.' });
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetParam);
+    const curRes = isUuid
+      ? await adminSb.from('app_users').select('*').eq('id', targetParam).maybeSingle()
+      : await adminSb.from('app_users').select('*').ilike('email', targetParam).maybeSingle();
+    if (curRes.error) return sendDbError(res, curRes.error, 'Gagal mencari akun untuk dihapus.');
+    const cur = curRes.data;
+    if (!cur) return res.status(404).json({ ok: false, error: 'Akun tidak ditemukan.' });
+
+    if (String(cur.email || '').toLowerCase() === String(auth.email || '').toLowerCase()) {
+      return res.status(403).json({ ok: false, error: 'Anda tidak dapat menghapus akun Anda sendiri yang sedang aktif.' });
+    }
+    if (normalizeRoleCode(cur.role) === 'SUPER_ADMIN' && cur.active !== false) {
+      const others = await countOtherActiveSuperAdmins(adminSb, cur.id);
+      if (others < 1) {
+        return res.status(403).json({ ok: false, error: 'Tidak dapat menghapus Super Admin terakhir di sistem.' });
+      }
+    }
+
+    // Clean dependent user_clients (also cascades via FK) and user_signatures
+    try { await adminSb.from('user_clients').delete().eq('user_id', cur.id); } catch { /* ignore if table absent */ }
+    try { await adminSb.from('user_signatures').delete().ilike('owner_email', cur.email); } catch { /* non-fatal */ }
+
+    const delDb = await adminSb.from('app_users').delete().eq('id', cur.id).select('id, email');
+    if (delDb.error) return sendDbError(res, delDb.error, 'Gagal menghapus akun dari database.');
+    if (!Array.isArray(delDb.data) || !delDb.data.length) {
+      return res.status(404).json({ ok: false, error: 'Akun gagal dihapus dari database.' });
+    }
+
+    // Delete from Supabase Auth so credentials are completely revoked
+    let authDeleted = false;
+    if (adminSb.auth && adminSb.auth.admin && typeof adminSb.auth.admin.deleteUser === 'function') {
+      let authUid = cur.auth_user_id || null;
+      if (!authUid) {
+        const found = await findAuthUserByEmail(adminSb, cur.email);
+        if (found && found.id) authUid = found.id;
+      }
+      if (authUid) {
+        const delAuth = await adminSb.auth.admin.deleteUser(authUid);
+        if (delAuth.error && !/user not found/i.test(String(delAuth.error.message || ''))) {
+          console.warn('[Admin Users DELETE] auth.admin.deleteUser warning:', delAuth.error.message);
+        } else {
+          authDeleted = true;
+        }
+      }
+    }
+
+    broadcastSyncEvent('app_users', { action: 'delete', deletedId: cur.id, email: cur.email });
+    return res.json({ ok: true, deletedId: cur.id, email: cur.email, authDeleted });
+  } catch (err) {
+    console.warn('[Admin Users DELETE]', err && err.message);
+    return res.status(500).json({ ok: false, error: 'Gagal menghapus akun.' });
+  }
+});
+
+/* ---------- Authenticated Self-Profile Update (Prevents Privilege Escalation) ---------- */
+app.patch('/api/profile/me', async (req, res) => {
+  try {
+    const auth = await authorizePortalMutation(req, { allowClient: true });
+    if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+    const sb = getDbClient(req);
+    if (!sb) return res.status(503).json({ ok: false, error: 'Database Supabase belum terkonfigurasi.' });
+    const b = req.body && typeof req.body === 'object' ? req.body : {};
+    if (b.role !== undefined || b.portal_role_id !== undefined || b.active !== undefined || b.client_ids !== undefined || b.allowed_submenus !== undefined) {
+      if (!auth.isSuperAdmin) {
+        return res.status(403).json({ ok: false, error: 'Anda tidak memiliki izin mengubah role, status aktif, atau hak akses.' });
+      }
+    }
+    const patch = {
+      updated_at: new Date().toISOString(),
+    };
+    if (b.name !== undefined) patch.name = String(b.name || '').trim().slice(0, 120);
+    if (b.full_name !== undefined) patch.full_name = String(b.full_name || '').trim().slice(0, 140);
+    if (b.wa_number !== undefined) patch.wa_number = String(b.wa_number || '').trim().slice(0, 40);
+    if (b.bio !== undefined) patch.bio = String(b.bio || '').trim().slice(0, 600);
+    if (b.position_title !== undefined) patch.position_title = String(b.position_title || '').trim().slice(0, 120) || null;
+    if (b.avatar_url !== undefined) patch.avatar_url = PortalSchema.safeProfileImageUrl(b.avatar_url || '');
+    if (auth.isSuperAdmin && b.employee_id !== undefined) patch.employee_id = String(b.employee_id || '').trim().slice(0, 60);
+
+    const q = auth.userId
+      ? sb.from('app_users').update(patch).eq('id', auth.userId).select('*').single()
+      : sb.from('app_users').update(patch).ilike('email', auth.email).select('*').single();
+    const upd = await q;
+    if (upd.error) return sendDbError(res, upd.error, 'Gagal memperbarui profil akun.');
+    broadcastSyncEvent('app_users', { action: 'profile', email: auth.email });
+    return res.json({ ok: true, user: upd.data });
+  } catch (err) {
+    console.warn('[Profile Me PATCH]', err && err.message);
+    return res.status(500).json({ ok: false, error: 'Gagal menyimpan perubahan profil.' });
+  }
+});
+
+/* ---------- Clients CRUD (Read scoped; Create / Edit / Delete SUPER ADMIN ONLY) ---------- */
+app.get('/api/clients', async (req, res) => {
+  try {
+    const auth = await authorizePortalMutation(req, { allowClient: true });
+    if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+    const sb = getDbClient(req);
+    if (!sb) return res.status(503).json({ ok: false, error: 'Database Supabase belum terkonfigurasi.' });
+    const r = await sb.from('clients').select('*').order('name', { ascending: true }).limit(500);
+    if (r.error) return sendDbError(res, r.error, 'Gagal memuat daftar klien.');
+    let items = Array.isArray(r.data) ? r.data : [];
+    if (!auth.isSuperAdmin && (auth.isClient || (auth.assignedClientIds && auth.assignedClientIds.length))) {
+      items = items.filter((c) => canAuthAccessBrand(auth, c.name, c.id));
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ ok: true, clients: items });
+  } catch (err) {
+    console.warn('[Clients GET]', err && err.message);
+    return res.status(500).json({ ok: false, error: 'Gagal memuat data klien.' });
+  }
+});
+
+app.post('/api/clients', async (req, res) => {
+  try {
+    const auth = await authorizePortalMutation(req, { requireSuperAdmin: true });
+    if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+    const sb = getDbClient(req);
+    if (!sb) return res.status(503).json({ ok: false, error: 'Database Supabase belum terkonfigurasi.' });
+    const b = req.body && typeof req.body === 'object' ? req.body : {};
+    const name = PortalSchema.normalizeClientName(b.name || '');
+    if (!name) return res.status(400).json({ ok: false, error: 'Nama klien wajib diisi.' });
+    const id = String(b.id || slugClientId(name) || ('cli-' + Date.now().toString(36))).trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 64);
+    if (!id) return res.status(400).json({ ok: false, error: 'ID klien tidak valid.' });
+    const scopes = Array.isArray(b.service_scopes)
+      ? b.service_scopes.map((s) => PortalSchema.normalizeClientScope(s)).filter(Boolean)
+      : [PortalSchema.normalizeClientScope(b.service_scopes || 'Integrasi Penuh')];
+    const record = {
+      id,
+      name,
+      email: String(b.email || '').trim().slice(0, 160),
+      phone: String(b.phone || '').trim().slice(0, 40),
+      wa_number: String(b.wa_number || b.phone || '').trim().slice(0, 40),
+      status: String(b.status || 'ACTIVE').toUpperCase() === 'PROSPECT' ? 'PROSPECT' : 'ACTIVE',
+      service_scopes: scopes.length ? [...new Set(scopes)] : ['Integrasi Penuh'],
+      address: String(b.address || '').trim().slice(0, 300),
+      pic_contact: String(b.pic_contact || '').trim().slice(0, 140),
+      brand_notes: String(b.brand_notes || '').trim().slice(0, 1000),
+      operational_details: String(b.operational_details || '').trim().slice(0, 1000),
+      payroll_budget: PortalSchema.parseIdrAmount(b.payroll_budget || 0),
+      payroll_acc_status: Boolean(b.payroll_acc_status),
+      payroll_acc_by: b.payroll_acc_status ? (b.payroll_acc_by || auth.email) : null,
+      payroll_acc_at: b.payroll_acc_status ? (b.payroll_acc_at || new Date().toISOString()) : null,
+      updated_at: new Date().toISOString(),
+    };
+    const dup = await sb.from('clients').select('id, name').or(`id.eq.${id},name.ilike.${name.replace(/,/g, '')}`).maybeSingle();
+    if (!dup.error && dup.data) {
+      return res.status(409).json({ ok: false, error: `Klien "${dup.data.name}" sudah terdaftar.` });
+    }
+    const ins = await sb.from('clients').insert(record).select('*').single();
+    if (ins.error) return sendDbError(res, ins.error, 'Gagal menambahkan klien baru.');
+    broadcastSyncEvent('clients', { action: 'create', id: ins.data.id });
+    return res.status(201).json({ ok: true, client: ins.data });
+  } catch (err) {
+    console.warn('[Clients POST]', err && err.message);
+    return res.status(500).json({ ok: false, error: 'Gagal menambahkan klien.' });
+  }
+});
+
+async function handleClientUpdate(req, res) {
+  try {
+    const auth = await authorizePortalMutation(req, { requireSuperAdmin: true });
+    if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+    const sb = getDbClient(req);
+    if (!sb) return res.status(503).json({ ok: false, error: 'Database Supabase belum terkonfigurasi.' });
+    const id = decodeURIComponent(String(req.params.id || '').trim());
+    if (!id) return res.status(400).json({ ok: false, error: 'ID klien wajib diisi.' });
+    const curRes = await sb.from('clients').select('*').eq('id', id).maybeSingle();
+    if (curRes.error) return sendDbError(res, curRes.error, 'Gagal mengambil data klien.');
+    const cur = curRes.data;
+    if (!cur) return res.status(404).json({ ok: false, error: 'Klien tidak ditemukan.' });
+
+    const b = req.body && typeof req.body === 'object' ? req.body : {};
+    const nextName = b.name !== undefined ? PortalSchema.normalizeClientName(b.name) : cur.name;
+    if (!nextName) return res.status(400).json({ ok: false, error: 'Nama klien tidak boleh kosong.' });
+    const scopes = b.service_scopes !== undefined
+      ? (Array.isArray(b.service_scopes)
+        ? b.service_scopes.map((s) => PortalSchema.normalizeClientScope(s)).filter(Boolean)
+        : [PortalSchema.normalizeClientScope(b.service_scopes)])
+      : cur.service_scopes;
+
+    const patch = {
+      name: nextName,
+      email: b.email !== undefined ? String(b.email || '').trim().slice(0, 160) : cur.email,
+      phone: b.phone !== undefined ? String(b.phone || '').trim().slice(0, 40) : cur.phone,
+      wa_number: b.wa_number !== undefined ? String(b.wa_number || '').trim().slice(0, 40) : cur.wa_number,
+      status: b.status !== undefined ? (String(b.status).toUpperCase() === 'PROSPECT' ? 'PROSPECT' : 'ACTIVE') : cur.status,
+      service_scopes: Array.isArray(scopes) && scopes.length ? [...new Set(scopes)] : ['Integrasi Penuh'],
+      address: b.address !== undefined ? String(b.address || '').trim().slice(0, 300) : cur.address,
+      pic_contact: b.pic_contact !== undefined ? String(b.pic_contact || '').trim().slice(0, 140) : cur.pic_contact,
+      brand_notes: b.brand_notes !== undefined ? String(b.brand_notes || '').trim().slice(0, 1000) : cur.brand_notes,
+      operational_details: b.operational_details !== undefined ? String(b.operational_details || '').trim().slice(0, 1000) : cur.operational_details,
+      payroll_budget: b.payroll_budget !== undefined ? PortalSchema.parseIdrAmount(b.payroll_budget) : cur.payroll_budget,
+      payroll_acc_status: b.payroll_acc_status !== undefined ? Boolean(b.payroll_acc_status) : cur.payroll_acc_status,
+      payroll_acc_by: b.payroll_acc_status !== undefined ? (b.payroll_acc_status ? auth.email : null) : cur.payroll_acc_by,
+      payroll_acc_at: b.payroll_acc_status !== undefined ? (b.payroll_acc_status ? new Date().toISOString() : null) : cur.payroll_acc_at,
+      updated_at: new Date().toISOString(),
+    };
+
+    const upd = await sb.from('clients').update(patch).eq('id', id).select('*').single();
+    if (upd.error) return sendDbError(res, upd.error, 'Gagal memperbarui data klien.');
+
+    // Cascade brand rename cleanly so historical records remain linked
+    if (cur.name && nextName && cur.name.toLowerCase() !== nextName.toLowerCase()) {
+      const tables = ['content_calendar', 'visit_schedules', 'client_incidents', 'client_recommendations', 'client_monitoring', 'kol_details', 'finance_records', 'media_assets'];
+      await Promise.all(tables.map((t) => sb.from(t).update({ brand: nextName }).ilike('brand', cur.name).then(() => null).catch(() => null)));
+      try {
+        const uRows = await sb.from('app_users').select('id, brand, brands').limit(500);
+        if (!uRows.error && Array.isArray(uRows.data)) {
+          await Promise.all(uRows.data.map(async (u) => {
+            const oldB = String(u.brand || '');
+            const arrB = Array.isArray(u.brands) ? u.brands : [];
+            const matchSingle = oldB.toLowerCase() === cur.name.toLowerCase();
+            const matchArr = arrB.some((x) => String(x || '').toLowerCase() === cur.name.toLowerCase());
+            if (!matchSingle && !matchArr) return;
+            const nextArr = arrB.map((x) => (String(x || '').toLowerCase() === cur.name.toLowerCase() ? nextName : x));
+            await sb.from('app_users').update({
+              brand: matchSingle ? nextName : u.brand,
+              brands: nextArr,
+            }).eq('id', u.id);
+          }));
+        }
+      } catch { /* non-fatal */ }
+    }
+
+    broadcastSyncEvent('clients', { action: 'update', id: upd.data.id });
+    return res.json({ ok: true, client: upd.data });
+  } catch (err) {
+    console.warn('[Clients PATCH]', err && err.message);
+    return res.status(500).json({ ok: false, error: 'Gagal memperbarui data klien.' });
+  }
+}
+
+app.patch('/api/clients/:id', handleClientUpdate);
+app.put('/api/clients/:id', handleClientUpdate);
+
+app.delete('/api/clients/:id', async (req, res) => {
+  try {
+    const auth = await authorizePortalMutation(req, { requireSuperAdmin: true });
+    if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+    const sb = getDbClient(req);
+    if (!sb) return res.status(503).json({ ok: false, error: 'Database Supabase belum terkonfigurasi.' });
+    const id = decodeURIComponent(String(req.params.id || '').trim());
+    if (!id) return res.status(400).json({ ok: false, error: 'ID klien wajib diisi.' });
+
+    const curRes = await sb.from('clients').select('id, name').eq('id', id).maybeSingle();
+    if (curRes.error) return sendDbError(res, curRes.error, 'Gagal mencari klien.');
+    const cur = curRes.data;
+    if (!cur) return res.status(404).json({ ok: false, error: 'Klien tidak ditemukan.' });
+
+    // Remove join rows explicitly (also cascades via FK) and clean app_users cached arrays
+    try { await sb.from('user_clients').delete().eq('client_id', cur.id); } catch { /* ignore */ }
+    try {
+      const uRes = await sb.from('app_users').select('id, client_id, client_ids, brand, brands').limit(500);
+      if (!uRes.error && Array.isArray(uRes.data)) {
+        await Promise.all(uRes.data.map(async (u) => {
+          const ids = (Array.isArray(u.client_ids) ? u.client_ids : []).filter((x) => String(x || '').toLowerCase() !== cur.id.toLowerCase());
+          const brands = (Array.isArray(u.brands) ? u.brands : []).filter((x) => String(x || '').toLowerCase() !== String(cur.name || '').toLowerCase());
+          const changed = String(u.client_id || '').toLowerCase() === cur.id.toLowerCase()
+            || String(u.brand || '').toLowerCase() === String(cur.name || '').toLowerCase()
+            || (Array.isArray(u.client_ids) && ids.length !== u.client_ids.length)
+            || (Array.isArray(u.brands) && brands.length !== u.brands.length);
+          if (!changed) return;
+          await sb.from('app_users').update({
+            client_id: ids[0] || '',
+            client_ids: ids,
+            brand: brands[0] || null,
+            brands,
+          }).eq('id', u.id);
+        }));
+      }
+    } catch { /* non-fatal */ }
+
+    const del = await sb.from('clients').delete().eq('id', cur.id).select('id');
+    if (del.error) return sendDbError(res, del.error, 'Gagal menghapus klien dari database.');
+    broadcastSyncEvent('clients', { action: 'delete', deletedId: cur.id, name: cur.name });
+    return res.json({ ok: true, deletedId: cur.id, name: cur.name });
+  } catch (err) {
+    console.warn('[Clients DELETE]', err && err.message);
+    return res.status(500).json({ ok: false, error: 'Gagal menghapus klien.' });
+  }
+});
+
+/* ---------- Content Calendar Server CRUD (Error-checked) ---------- */
+app.post('/api/content-calendar', async (req, res) => {
+  try {
+    const auth = await authorizePortalMutation(req, { requireAdmin: false });
+    if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+    const sb = getDbClient(req);
+    const b = req.body && typeof req.body === 'object' ? req.body : {};
+    const brand = PortalSchema.normalizeClientName(b.brand || '');
+    const title = String(b.title || '').trim().slice(0, 240);
+    const date = String(b.date || '').slice(0, 10);
+    if (!brand || !title || !date) return res.status(400).json({ ok: false, error: 'Klien, judul, dan tanggal konten wajib diisi.' });
+    if (!canAuthAccessBrand(auth, brand)) return res.status(403).json({ ok: false, error: 'Anda tidak memiliki akses pada klien ini.' });
+    const record = {
+      id: String(b.id || ('cal-' + Date.now().toString(36))).trim().slice(0, 64),
+      brand,
+      date,
+      deadline: b.deadline ? String(b.deadline).slice(0, 10) : date,
+      time: String(b.time || '12:00').trim().slice(0, 10),
+      platform: String(b.platform || (Array.isArray(b.platforms) && b.platforms[0]) || 'Instagram').trim().slice(0, 60),
+      platforms: Array.isArray(b.platforms) && b.platforms.length ? b.platforms : [String(b.platform || 'Instagram')],
+      content_pillar: String(b.content_pillar || b.contentPillar || 'Awareness').trim().slice(0, 80),
+      content_type: String(b.content_type || b.contentType || 'Video').trim().slice(0, 80),
+      title,
+      concept: String(b.concept || '').trim().slice(0, 2000),
+      concept_flow: String(b.concept_flow || b.conceptFlow || '').trim().slice(0, 2000),
+      manager_reference: String(b.manager_reference || b.managerReference || '').trim().slice(0, 2000),
+      status: PortalSchema.normalizeCalStatus(b.status || 'YELLOW'),
+      caption: String(b.caption || '').trim().slice(0, 2000),
+      hashtags: String(b.hashtags || '').trim().slice(0, 500),
+      reference_link: String(b.reference_link || b.referenceLink || '').trim().slice(0, 500),
+      reference_media_url: String(b.reference_media_url || b.referenceMediaUrl || '').trim().slice(0, 500),
+      pic_email: String(b.pic_email || b.picEmail || auth.email || '').trim().toLowerCase().slice(0, 160),
+      owner_id: String(b.owner_id || b.owner || auth.portalRoleId || '').trim().slice(0, 80),
+      thumbnail_url: b.thumbnail_url || null,
+      hd_file_url: b.hd_file_url || null,
+      updated_at: new Date().toISOString(),
+    };
+    if (sb) {
+      const r = await sb.from('content_calendar').upsert(record, { onConflict: 'id' }).select('*').single();
+      if (r.error) return sendDbError(res, r.error, 'Gagal menyimpan jadwal konten.');
+      broadcastSyncEvent('content_calendar', { id: record.id });
+      return res.json({ ok: true, item: r.data });
+    }
+    return res.json({ ok: true, item: record });
+  } catch (err) {
+    console.warn('[Content Calendar POST]', err && err.message);
+    return res.status(500).json({ ok: false, error: 'Gagal menyimpan jadwal konten.' });
+  }
+});
+
+app.delete('/api/content-calendar/:id', async (req, res) => {
+  try {
+    const auth = await authorizePortalMutation(req, { requireAdmin: false });
+    if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+    const id = decodeURIComponent(String(req.params.id || '').trim()).slice(0, 64);
+    if (!id) return res.status(400).json({ ok: false, error: 'ID konten tidak valid.' });
+    const sb = getDbClient(req);
+    if (sb) {
+      const r = await sb.from('content_calendar').delete().eq('id', id);
+      if (r.error) return sendDbError(res, r.error, 'Gagal menghapus jadwal konten.');
+    }
+    broadcastSyncEvent('content_calendar', { deletedId: id });
+    return res.json({ ok: true, id });
+  } catch (err) {
+    console.warn('[Content Calendar DELETE]', err && err.message);
+    return res.status(500).json({ ok: false, error: 'Gagal menghapus jadwal konten.' });
   }
 });
 
@@ -537,9 +1512,12 @@ app.get('/api/events', (req, res) => {
 /* ---------- Front Dashboard CMS & Anak Perusahaan (Subsidiaries) ---------- */
 /* ---------- server_state: durable store for JSON-only data (Vercel /tmp is per-instance and ephemeral) ---------- */
 const STATE_FILES = ['portal-tp-shared.json', 'portal-ext-shared.json', 'fonnte-config.json', 'invoices.json', 'planner-feedback.json'];
-async function stateHydrate() {
+let lastStateHydrateAt = 0;
+async function stateHydrate(force = false) {
   const sb = getServiceRoleSupabase();
   if (!sb) return;
+  const anyMissing = STATE_FILES.some((k) => !fs.existsSync(path.resolve(DATA_DIR, k)));
+  if (!force && !anyMissing && Date.now() - lastStateHydrateAt < 3000) return;
   try {
     const r = await sb.from('server_state').select('key, value').in('key', STATE_FILES);
     if (r.error || !Array.isArray(r.data)) return;
@@ -548,6 +1526,7 @@ async function stateHydrate() {
       if (!fp.startsWith(DATA_DIR + path.sep)) continue;
       fs.writeFileSync(fp, JSON.stringify(row.value, null, 2));
     }
+    lastStateHydrateAt = Date.now();
   } catch (e) { console.warn('[server_state hydrate]', e && e.message); }
 }
 async function statePersist(fileName, data, email) {
@@ -646,7 +1625,14 @@ app.post('/api/front-config', async (req, res) => {
     const auth = await authorizePortalMutation(req, { requireSuperAdmin: true });
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const b = req.body && typeof req.body === 'object' ? req.body : {};
-    const cur = { ...DEFAULT_FRONT_DASHBOARD, ...readJsonData('front-config.json', {}) };
+    const sb = getDbClient(req);
+    let cur = { ...DEFAULT_FRONT_DASHBOARD, ...readJsonData('front-config.json', {}) };
+    if (sb) {
+      const existing = await sb.from('system_configs').select('value').eq('key', 'front_dashboard').maybeSingle();
+      if (!existing.error && existing.data && existing.data.value && typeof existing.data.value === 'object') {
+        cur = { ...cur, ...existing.data.value };
+      }
+    }
     const clean = (k, max = 500) => String(b[k] != null ? b[k] : (cur[k] != null ? cur[k] : DEFAULT_FRONT_DASHBOARD[k] || '')).trim().slice(0, max);
     const rawMarquee = Array.isArray(b.marqueeClients) ? b.marqueeClients : (Array.isArray(cur.marqueeClients) ? cur.marqueeClients : DEFAULT_MARQUEE_CLIENTS);
     const marqueeClients = rawMarquee.slice(0, 40).map((m, idx) => {
@@ -675,11 +1661,11 @@ app.post('/api/front-config', async (req, res) => {
       marqueeClients: marqueeClients.length ? marqueeClients : DEFAULT_MARQUEE_CLIENTS,
       updatedAt: new Date().toISOString(),
     };
-    writeJsonData('front-config.json', next);
-    const sb = getServiceRoleSupabase() || getServerSupabase();
     if (sb) {
-      await sb.from('system_configs').upsert({ key: 'front_dashboard', value: next, updated_by: auth.email, updated_at: next.updatedAt });
+      const up = await sb.from('system_configs').upsert({ key: 'front_dashboard', value: next, updated_by: auth.email, updated_at: next.updatedAt });
+      if (up.error) return sendDbError(res, up.error, 'Gagal menyimpan konfigurasi halaman depan ke database.');
     }
+    writeJsonData('front-config.json', next);
     broadcastSyncEvent('front_config', { config: next });
     return res.json({ ok: true, config: next });
   } catch (err) {
@@ -691,17 +1677,17 @@ app.post('/api/front-config', async (req, res) => {
 app.get('/api/subsidiaries', async (req, res) => {
   try {
     let items = readJsonData('subsidiaries.json', null);
-    if (!Array.isArray(items) || !items.length) items = DEFAULT_SUBSIDIARIES;
     const sb = getServiceRoleSupabase() || getServerSupabase();
     if (sb) {
       const r = await sb.from('subsidiaries').select('*').order('sort_order', { ascending: true });
-      if (!r.error && Array.isArray(r.data) && r.data.length) {
+      if (!r.error && Array.isArray(r.data)) {
         items = r.data;
+        writeJsonData('subsidiaries.json', items);
       }
     }
-    items = (Array.isArray(items) ? items : DEFAULT_SUBSIDIARIES).filter(Boolean);
+    if (!Array.isArray(items)) items = DEFAULT_SUBSIDIARIES;
     res.setHeader('Cache-Control', 'no-store');
-    return res.json({ ok: true, items });
+    return res.json({ ok: true, items: items.filter(Boolean) });
   } catch {
     return res.json({ ok: true, items: DEFAULT_SUBSIDIARIES });
   }
@@ -731,17 +1717,23 @@ app.post('/api/subsidiaries', async (req, res) => {
       sort_order: Math.max(0, Number(b.sort_order) || 0),
       updated_at: new Date().toISOString(),
     };
-    const current = readJsonData('subsidiaries.json', DEFAULT_SUBSIDIARIES);
-    const arr = Array.isArray(current) ? current.slice() : DEFAULT_SUBSIDIARIES.slice();
-    const idx = arr.findIndex((x) => x && x.id === record.id);
-    if (idx >= 0) arr[idx] = { ...arr[idx], ...record };
-    else arr.push(record);
-    arr.sort((a, b2) => (Number(a.sort_order) || 999) - (Number(b2.sort_order) || 999));
-    writeJsonData('subsidiaries.json', arr);
-    const sb = getServiceRoleSupabase() || getServerSupabase();
+    const sb = getDbClient(req);
+    let arr = null;
     if (sb) {
-      await sb.from('subsidiaries').upsert(record, { onConflict: 'id' });
+      const up = await sb.from('subsidiaries').upsert(record, { onConflict: 'id' });
+      if (up.error) return sendDbError(res, up.error, 'Gagal menyimpan anak perusahaan ke database.');
+      const fresh = await sb.from('subsidiaries').select('*').order('sort_order', { ascending: true });
+      if (!fresh.error && Array.isArray(fresh.data)) arr = fresh.data;
     }
+    if (!Array.isArray(arr)) {
+      const current = readJsonData('subsidiaries.json', DEFAULT_SUBSIDIARIES);
+      arr = Array.isArray(current) ? current.slice() : DEFAULT_SUBSIDIARIES.slice();
+      const idx = arr.findIndex((x) => x && x.id === record.id);
+      if (idx >= 0) arr[idx] = { ...arr[idx], ...record };
+      else arr.push(record);
+      arr.sort((a, b2) => (Number(a.sort_order) || 999) - (Number(b2.sort_order) || 999));
+    }
+    writeJsonData('subsidiaries.json', arr);
     broadcastSyncEvent('subsidiaries', { id: record.id });
     return res.json({ ok: true, item: record, items: arr });
   } catch (err) {
@@ -756,13 +1748,19 @@ app.delete('/api/subsidiaries/:id', async (req, res) => {
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const id = String(req.params.id || '').trim().slice(0, 64);
     if (!/^[a-zA-Z0-9_-]+$/.test(id)) return res.status(400).json({ error: 'ID anak perusahaan tidak valid.' });
-    const current = readJsonData('subsidiaries.json', DEFAULT_SUBSIDIARIES);
-    const next = (Array.isArray(current) ? current : DEFAULT_SUBSIDIARIES).filter((x) => x && x.id !== id);
-    writeJsonData('subsidiaries.json', next);
-    const sb = getServiceRoleSupabase() || getServerSupabase();
+    const sb = getDbClient(req);
+    let next = null;
     if (sb) {
-      await sb.from('subsidiaries').delete().eq('id', id);
+      const del = await sb.from('subsidiaries').delete().eq('id', id);
+      if (del.error) return sendDbError(res, del.error, 'Gagal menghapus anak perusahaan dari database.');
+      const fresh = await sb.from('subsidiaries').select('*').order('sort_order', { ascending: true });
+      if (!fresh.error && Array.isArray(fresh.data)) next = fresh.data;
     }
+    if (!Array.isArray(next)) {
+      const current = readJsonData('subsidiaries.json', DEFAULT_SUBSIDIARIES);
+      next = (Array.isArray(current) ? current : DEFAULT_SUBSIDIARIES).filter((x) => x && x.id !== id);
+    }
+    writeJsonData('subsidiaries.json', next);
     broadcastSyncEvent('subsidiaries', { deletedId: id });
     return res.json({ ok: true, id, items: next });
   } catch (err) {
@@ -842,7 +1840,12 @@ app.post('/api/document-settings', async (req, res) => {
     const auth = await authorizePortalMutation(req, { requireSuperAdmin: true });
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const b = req.body && typeof req.body === 'object' ? req.body : {};
-    const cur = readJsonData('document-settings.json', DEFAULT_DOCUMENT_SETTINGS);
+    const sb = getDbClient(req);
+    let cur = { ...DEFAULT_DOCUMENT_SETTINGS, ...readJsonData('document-settings.json', {}) };
+    if (sb) {
+      const ex = await sb.from('document_settings').select('*').eq('id', 'default').maybeSingle();
+      if (!ex.error && ex.data) cur = { ...cur, ...ex.data };
+    }
     const logoUrl = b.clearLogo ? '' : PortalSchema.safeProfileImageUrl(b.letterhead_logo_url ?? cur.letterhead_logo_url ?? '');
     const record = {
       id: 'default',
@@ -853,11 +1856,11 @@ app.post('/api/document-settings', async (req, res) => {
       updated_by: auth.email,
       updated_at: new Date().toISOString(),
     };
-    writeJsonData('document-settings.json', record);
-    const sb = getServiceRoleSupabase() || getServerSupabase();
     if (sb) {
-      await sb.from('document_settings').upsert(record, { onConflict: 'id' });
+      const up = await sb.from('document_settings').upsert(record, { onConflict: 'id' });
+      if (up.error) return sendDbError(res, up.error, 'Gagal menyimpan pengaturan dokumen ke database.');
     }
+    writeJsonData('document-settings.json', record);
     broadcastSyncEvent('document_settings');
     return res.json({ ok: true, settings: record });
   } catch (err) {
@@ -869,13 +1872,13 @@ app.post('/api/document-settings', async (req, res) => {
 app.get('/api/portfolios', async (req, res) => {
   try {
     const localItems = readJsonData('portfolios.json', null);
-    let items = Array.isArray(localItems) && localItems.length ? localItems : DEFAULT_PORTFOLIOS;
-    const localHrefById = new Map((Array.isArray(items) ? items : []).map((x) => [x && x.id, (x && (x.href || x.external_url)) || '']));
+    let items = Array.isArray(localItems) ? localItems : DEFAULT_PORTFOLIOS;
     const sb = getServiceRoleSupabase() || getServerSupabase();
     if (sb) {
       const r = await sb.from('landing_portfolios').select('*').order('sort_order', { ascending: true });
-      if (!r.error && Array.isArray(r.data) && r.data.length) {
-        items = r.data.map((row) => ({ ...row, href: row.href || localHrefById.get(row.id) || '' }));
+      if (!r.error && Array.isArray(r.data)) {
+        items = r.data;
+        writeJsonData('portfolios.json', items);
       }
     }
     res.setHeader('Cache-Control', 'no-store');
@@ -911,15 +1914,23 @@ app.post('/api/portfolios', async (req, res) => {
       updated_at: new Date().toISOString(),
     };
     const record = normalizePortfolioPayload(dbRecord);
-    const current = readJsonData('portfolios.json', DEFAULT_PORTFOLIOS);
-    const arr = Array.isArray(current) ? current.slice() : DEFAULT_PORTFOLIOS.slice();
-    const idx = arr.findIndex((x) => x && x.id === id);
-    if (idx >= 0) arr[idx] = { ...arr[idx], ...record };
-    else arr.push(record);
-    arr.sort((a, b2) => (Number(a.sort_order) || 999) - (Number(b2.sort_order) || 999));
+    const sb = getDbClient(req);
+    let arr = null;
+    if (sb) {
+      const up = await sb.from('landing_portfolios').upsert(dbRecord, { onConflict: 'id' });
+      if (up.error) return sendDbError(res, up.error, 'Gagal menyimpan portofolio ke database.');
+      const fresh = await sb.from('landing_portfolios').select('*').order('sort_order', { ascending: true });
+      if (!fresh.error && Array.isArray(fresh.data)) arr = fresh.data;
+    }
+    if (!Array.isArray(arr)) {
+      const current = readJsonData('portfolios.json', DEFAULT_PORTFOLIOS);
+      arr = Array.isArray(current) ? current.slice() : DEFAULT_PORTFOLIOS.slice();
+      const idx = arr.findIndex((x) => x && x.id === id);
+      if (idx >= 0) arr[idx] = { ...arr[idx], ...record };
+      else arr.push(record);
+      arr.sort((a, b2) => (Number(a.sort_order) || 999) - (Number(b2.sort_order) || 999));
+    }
     writeJsonData('portfolios.json', arr);
-    const sb = getServiceRoleSupabase() || getServerSupabase();
-    if (sb) await sb.from('landing_portfolios').upsert(dbRecord, { onConflict: 'id' });
     broadcastSyncEvent('portfolios', { id: record.id });
     return res.json({ ok: true, item: record, items: arr.map(normalizePortfolioPayload) });
   } catch (err) {
@@ -934,13 +1945,21 @@ app.delete('/api/portfolios/:id', async (req, res) => {
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const id = String(req.params.id || '').trim().slice(0, 64);
     if (!/^[a-zA-Z0-9_-]+$/.test(id)) return res.status(400).json({ error: 'ID portofolio tidak valid.' });
-    const current = readJsonData('portfolios.json', DEFAULT_PORTFOLIOS);
-    const next = (Array.isArray(current) ? current : DEFAULT_PORTFOLIOS).filter((x) => x && x.id !== id);
+    const sb = getDbClient(req);
+    let next = null;
+    if (sb) {
+      const del = await sb.from('landing_portfolios').delete().eq('id', id);
+      if (del.error) return sendDbError(res, del.error, 'Gagal menghapus portofolio dari database.');
+      const fresh = await sb.from('landing_portfolios').select('*').order('sort_order', { ascending: true });
+      if (!fresh.error && Array.isArray(fresh.data)) next = fresh.data;
+    }
+    if (!Array.isArray(next)) {
+      const current = readJsonData('portfolios.json', DEFAULT_PORTFOLIOS);
+      next = (Array.isArray(current) ? current : DEFAULT_PORTFOLIOS).filter((x) => x && x.id !== id);
+    }
     writeJsonData('portfolios.json', next);
-    const sb = getServiceRoleSupabase() || getServerSupabase();
-    if (sb) await sb.from('landing_portfolios').delete().eq('id', id);
     broadcastSyncEvent('portfolios', { deletedId: id });
-    return res.json({ ok: true, id, items: next });
+    return res.json({ ok: true, id, items: next.map(normalizePortfolioPayload) });
   } catch (err) {
     console.warn('[Portfolios DELETE]', err && err.message);
     return res.status(500).json({ error: 'Gagal menghapus portofolio.' });
@@ -995,14 +2014,17 @@ app.post('/api/finance', async (req, res) => {
       created_by: String(b.created_by || auth.email || '').trim().slice(0, 160),
       updated_at: new Date().toISOString(),
     };
+    const sb = getDbClient(req);
+    if (sb) {
+      const up = await sb.from('finance_records').upsert(record, { onConflict: 'id' });
+      if (up.error) return sendDbError(res, up.error, 'Gagal menyimpan data keuangan ke database.');
+    }
     const arr = readJsonData('finance-records.json', []);
     const list = Array.isArray(arr) ? arr.slice() : [];
     const idx = list.findIndex((x) => x && x.id === record.id);
     if (idx >= 0) list[idx] = { ...list[idx], ...record };
     else list.unshift(record);
     writeJsonData('finance-records.json', list.slice(0, 800));
-    const sb = getServiceRoleSupabase() || getServerSupabase();
-    if (sb) await sb.from('finance_records').upsert(record, { onConflict: 'id' });
     broadcastSyncEvent('finance', { id: record.id });
     return res.json({ ok: true, item: record });
   } catch (err) {
@@ -1017,11 +2039,14 @@ app.delete('/api/finance/:id', async (req, res) => {
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const id = String(req.params.id || '').trim().slice(0, 64);
     if (!/^[a-zA-Z0-9_-]+$/.test(id)) return res.status(400).json({ error: 'ID transaksi tidak valid.' });
+    const sb = getDbClient(req);
+    if (sb) {
+      const del = await sb.from('finance_records').delete().eq('id', id);
+      if (del.error) return sendDbError(res, del.error, 'Gagal menghapus transaksi dari database.');
+    }
     const arr = readJsonData('finance-records.json', []);
     const next = (Array.isArray(arr) ? arr : []).filter((x) => x && x.id !== id);
     writeJsonData('finance-records.json', next);
-    const sb = getServiceRoleSupabase() || getServerSupabase();
-    if (sb) await sb.from('finance_records').delete().eq('id', id);
     broadcastSyncEvent('finance', { deletedId: id });
     return res.json({ ok: true, id });
   } catch (err) {
@@ -1032,13 +2057,16 @@ app.delete('/api/finance/:id', async (req, res) => {
 
 app.get('/api/kol-details', async (req, res) => {
   try {
-    const auth = await authorizePortalMutation(req, { requireAdmin: false });
+    const auth = await authorizePortalMutation(req, { allowClient: true });
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     let items = readJsonData('kol-details.json', []);
-    const sb = getServiceRoleSupabase() || getServerSupabase();
+    const sb = getDbClient(req);
     if (sb) {
       const r = await sb.from('kol_details').select('*').order('created_at', { ascending: false }).limit(500);
       if (!r.error && Array.isArray(r.data)) items = r.data;
+    }
+    if (auth.isClient || (!auth.isSuperAdmin && auth.assignedClientIds && auth.assignedClientIds.length)) {
+      items = (Array.isArray(items) ? items : []).filter((x) => canAuthAccessBrand(auth, x && x.brand));
     }
     res.setHeader('Cache-Control', 'no-store');
     return res.json({ ok: true, items: Array.isArray(items) ? items : [] });
@@ -1068,6 +2096,11 @@ app.post('/api/kol-details', async (req, res) => {
       updated_at: new Date().toISOString(),
     })).filter((r) => r.kol_name);
     if (!cleanRows.length) return res.status(400).json({ error: 'Minimal satu baris Data KOL dengan nama valid wajib diisi.' });
+    const sb = getDbClient(req);
+    if (sb) {
+      const up = await sb.from('kol_details').upsert(cleanRows, { onConflict: 'id' });
+      if (up.error) return sendDbError(res, up.error, 'Gagal menyimpan data KOL ke database.');
+    }
     const cur = readJsonData('kol-details.json', []);
     const arr = Array.isArray(cur) ? cur.slice() : [];
     cleanRows.forEach((rec) => {
@@ -1076,8 +2109,6 @@ app.post('/api/kol-details', async (req, res) => {
       else arr.unshift(rec);
     });
     writeJsonData('kol-details.json', arr.slice(0, 1000));
-    const sb = getServiceRoleSupabase() || getServerSupabase();
-    if (sb) await sb.from('kol_details').upsert(cleanRows, { onConflict: 'id' });
     broadcastSyncEvent('kol_details', { count: cleanRows.length });
     return res.json({ ok: true, items: cleanRows, count: cleanRows.length });
   } catch (err) {
@@ -1091,11 +2122,14 @@ app.delete('/api/kol-details/:id', async (req, res) => {
     const auth = await authorizePortalMutation(req, { requireAdmin: false });
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const id = String(req.params.id || '').trim().slice(0, 64);
+    const sb = getDbClient(req);
+    if (sb) {
+      const del = await sb.from('kol_details').delete().eq('id', id);
+      if (del.error) return sendDbError(res, del.error, 'Gagal menghapus data KOL dari database.');
+    }
     const cur = readJsonData('kol-details.json', []);
     const next = (Array.isArray(cur) ? cur : []).filter((x) => x && x.id !== id);
     writeJsonData('kol-details.json', next);
-    const sb = getServiceRoleSupabase() || getServerSupabase();
-    if (sb) await sb.from('kol_details').delete().eq('id', id);
     broadcastSyncEvent('kol_details', { deletedId: id });
     return res.json({ ok: true, id });
   } catch (err) {
@@ -1106,11 +2140,16 @@ app.delete('/api/kol-details/:id', async (req, res) => {
 
 app.get('/api/client-recommendations', async (req, res) => {
   try {
+    const auth = await authorizePortalMutation(req, { allowClient: true });
+    if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     let items = readJsonData('client-recommendations.json', []);
-    const sb = getServiceRoleSupabase() || getServerSupabase();
+    const sb = getDbClient(req);
     if (sb) {
       const r = await sb.from('client_recommendations').select('*').order('rec_date', { ascending: false }).limit(300);
       if (!r.error && Array.isArray(r.data)) items = r.data;
+    }
+    if (auth.isClient || (!auth.isSuperAdmin && auth.assignedClientIds && auth.assignedClientIds.length)) {
+      items = (Array.isArray(items) ? items : []).filter((x) => canAuthAccessBrand(auth, x && x.brand, x && x.client_id));
     }
     res.setHeader('Cache-Control', 'no-store');
     return res.json({ ok: true, items: Array.isArray(items) ? items : [] });
@@ -1129,7 +2168,7 @@ app.post('/api/client-recommendations', async (req, res) => {
     if (!brand || !recommendation) return res.status(400).json({ error: 'Nama klien dan rekomendasi wajib diisi.' });
     const record = {
       id: String(b.id || ('rek-' + Date.now().toString(36))).trim().slice(0, 64),
-      client_id: String(b.client_id || brand.toLowerCase().replace(/[^a-z0-9]+/g, '-')).trim().slice(0, 64),
+      client_id: String(b.client_id || slugClientId(brand)).trim().slice(0, 64),
       brand,
       recommendation,
       rec_date: String(b.rec_date || b.tanggal || new Date().toISOString().slice(0, 10)).slice(0, 10),
@@ -1137,14 +2176,17 @@ app.post('/api/client-recommendations', async (req, res) => {
       pic_email: String(b.pic_email || auth.email || '').trim().slice(0, 160),
       updated_at: new Date().toISOString(),
     };
+    const sb = getDbClient(req);
+    if (sb) {
+      const up = await sb.from('client_recommendations').upsert(record, { onConflict: 'id' });
+      if (up.error) return sendDbError(res, up.error, 'Gagal menyimpan rekomendasi klien ke database.');
+    }
     const cur = readJsonData('client-recommendations.json', []);
     const arr = Array.isArray(cur) ? cur.slice() : [];
     const idx = arr.findIndex((x) => x && x.id === record.id);
     if (idx >= 0) arr[idx] = { ...arr[idx], ...record };
     else arr.unshift(record);
     writeJsonData('client-recommendations.json', arr.slice(0, 500));
-    const sb = getServiceRoleSupabase() || getServerSupabase();
-    if (sb) await sb.from('client_recommendations').upsert(record, { onConflict: 'id' });
     broadcastSyncEvent('recommendations', { id: record.id });
     return res.json({ ok: true, item: record });
   } catch (err) {
@@ -1158,10 +2200,13 @@ app.delete('/api/client-recommendations/:id', async (req, res) => {
     const auth = await authorizePortalMutation(req, { requireAdmin: false });
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const id = String(req.params.id || '').trim().slice(0, 64);
+    const sb = getDbClient(req);
+    if (sb) {
+      const del = await sb.from('client_recommendations').delete().eq('id', id);
+      if (del.error) return sendDbError(res, del.error, 'Gagal menghapus rekomendasi klien dari database.');
+    }
     const cur = readJsonData('client-recommendations.json', []);
     writeJsonData('client-recommendations.json', (Array.isArray(cur) ? cur : []).filter((x) => x && x.id !== id));
-    const sb = getServiceRoleSupabase() || getServerSupabase();
-    if (sb) await sb.from('client_recommendations').delete().eq('id', id);
     broadcastSyncEvent('recommendations', { deletedId: id });
     return res.json({ ok: true, id });
   } catch (err) {
@@ -1172,11 +2217,16 @@ app.delete('/api/client-recommendations/:id', async (req, res) => {
 
 app.get('/api/client-monitoring', async (req, res) => {
   try {
+    const auth = await authorizePortalMutation(req, { allowClient: true });
+    if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     let items = readJsonData('client-monitoring.json', []);
-    const sb = getServiceRoleSupabase() || getServerSupabase();
+    const sb = getDbClient(req);
     if (sb) {
       const r = await sb.from('client_monitoring').select('*').order('mon_date', { ascending: false }).limit(300);
       if (!r.error && Array.isArray(r.data)) items = r.data;
+    }
+    if (auth.isClient || (!auth.isSuperAdmin && auth.assignedClientIds && auth.assignedClientIds.length)) {
+      items = (Array.isArray(items) ? items : []).filter((x) => canAuthAccessBrand(auth, x && x.brand, x && x.client_id));
     }
     res.setHeader('Cache-Control', 'no-store');
     return res.json({ ok: true, items: Array.isArray(items) ? items : [] });
@@ -1195,7 +2245,7 @@ app.post('/api/client-monitoring', async (req, res) => {
     if (!brand || !metricName) return res.status(400).json({ error: 'Nama klien dan metrik monitoring wajib diisi.' });
     const record = {
       id: String(b.id || ('mon-' + Date.now().toString(36))).trim().slice(0, 64),
-      client_id: String(b.client_id || brand.toLowerCase().replace(/[^a-z0-9]+/g, '-')).trim().slice(0, 64),
+      client_id: String(b.client_id || slugClientId(brand)).trim().slice(0, 64),
       brand,
       metric_name: metricName,
       metric_value: String(b.metric_value || b.nilai || '').trim().slice(0, 160),
@@ -1204,14 +2254,17 @@ app.post('/api/client-monitoring', async (req, res) => {
       pic_email: String(b.pic_email || auth.email || '').trim().slice(0, 160),
       updated_at: new Date().toISOString(),
     };
+    const sb = getDbClient(req);
+    if (sb) {
+      const up = await sb.from('client_monitoring').upsert(record, { onConflict: 'id' });
+      if (up.error) return sendDbError(res, up.error, 'Gagal menyimpan data monitoring ke database.');
+    }
     const cur = readJsonData('client-monitoring.json', []);
     const arr = Array.isArray(cur) ? cur.slice() : [];
     const idx = arr.findIndex((x) => x && x.id === record.id);
     if (idx >= 0) arr[idx] = { ...arr[idx], ...record };
     else arr.unshift(record);
     writeJsonData('client-monitoring.json', arr.slice(0, 500));
-    const sb = getServiceRoleSupabase() || getServerSupabase();
-    if (sb) await sb.from('client_monitoring').upsert(record, { onConflict: 'id' });
     broadcastSyncEvent('monitoring', { id: record.id });
     return res.json({ ok: true, item: record });
   } catch (err) {
@@ -1225,10 +2278,13 @@ app.delete('/api/client-monitoring/:id', async (req, res) => {
     const auth = await authorizePortalMutation(req, { requireAdmin: false });
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const id = String(req.params.id || '').trim().slice(0, 64);
+    const sb = getDbClient(req);
+    if (sb) {
+      const del = await sb.from('client_monitoring').delete().eq('id', id);
+      if (del.error) return sendDbError(res, del.error, 'Gagal menghapus data monitoring dari database.');
+    }
     const cur = readJsonData('client-monitoring.json', []);
     writeJsonData('client-monitoring.json', (Array.isArray(cur) ? cur : []).filter((x) => x && x.id !== id));
-    const sb = getServiceRoleSupabase() || getServerSupabase();
-    if (sb) await sb.from('client_monitoring').delete().eq('id', id);
     broadcastSyncEvent('monitoring', { deletedId: id });
     return res.json({ ok: true, id });
   } catch (err) {
@@ -1238,15 +2294,27 @@ app.delete('/api/client-monitoring/:id', async (req, res) => {
 });
 
 /* ---------- Kalender Visit Lokasi ---------- */
+function normalizeVisitStatus(raw) {
+  const s = String(raw || '').trim().toUpperCase();
+  if (s === 'SELESAI' || s === 'GREEN' || s === 'DONE') return 'SELESAI';
+  if (s === 'BATAL' || s === 'RED' || s === 'CANCELLED') return 'BATAL';
+  return 'TERJADWAL';
+}
+
 app.get('/api/visit-schedules', async (req, res) => {
   try {
+    const auth = await authorizePortalMutation(req, { allowClient: true });
+    if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     let items = readJsonData('visit-schedules.json', []);
-    const sb = getServiceRoleSupabase() || getServerSupabase();
+    const sb = getDbClient(req);
     if (sb) {
       const r = await sb.from('visit_schedules').select('*').order('visit_date', { ascending: true }).limit(400);
-      if (!r.error && Array.isArray(r.data) && (r.data.length > 0 || !Array.isArray(items) || !items.length)) {
-        items = r.data;
+      if (!r.error && Array.isArray(r.data)) {
+        items = r.data.map((row) => ({ ...row, status: normalizeVisitStatus(row.status) }));
       }
+    }
+    if (auth.isClient || (!auth.isSuperAdmin && auth.assignedClientIds && auth.assignedClientIds.length)) {
+      items = (Array.isArray(items) ? items : []).filter((x) => canAuthAccessBrand(auth, x && x.brand, x && x.client_id));
     }
     res.setHeader('Cache-Control', 'no-store');
     return res.json({ ok: true, items: Array.isArray(items) ? items : [] });
@@ -1272,23 +2340,26 @@ app.post('/api/visit-schedules', async (req, res) => {
       visit_date: visitDate,
       visit_time: String(b.visit_time || b.time || '10:00').trim().slice(0, 10),
       brand,
-      client_id: String(b.client_id || brand.toLowerCase().replace(/[^a-z0-9]+/g, '')).trim().slice(0, 64),
+      client_id: String(b.client_id || slugClientId(brand)).trim().slice(0, 64),
       location,
       pic_name: String(b.pic_name || b.pic || '').trim().slice(0, 120),
       pic_email: String(b.pic_email || auth.email || '').trim().toLowerCase().slice(0, 160),
       purpose: String(b.purpose || b.tujuan || 'Kunjungan & Pengambilan Konten').trim().slice(0, 300),
-      status: PortalSchema.normalizeCalStatus(b.status || 'YELLOW'),
+      status: normalizeVisitStatus(b.status || 'TERJADWAL'),
       notes: String(b.notes || b.catatan || '').trim().slice(0, 500),
       updated_at: now,
     };
+    const sb = getDbClient(req);
+    if (sb) {
+      const up = await sb.from('visit_schedules').upsert(record, { onConflict: 'id' });
+      if (up.error) return sendDbError(res, up.error, 'Gagal menyimpan jadwal visit ke database.');
+    }
     const cur = readJsonData('visit-schedules.json', []);
     const arr = Array.isArray(cur) ? cur.slice() : [];
     const idx = arr.findIndex((x) => x && x.id === record.id);
     if (idx >= 0) arr[idx] = { ...arr[idx], ...record };
     else arr.unshift(record);
     writeJsonData('visit-schedules.json', arr.slice(0, 600));
-    const sb = getServiceRoleSupabase() || getServerSupabase();
-    if (sb) await sb.from('visit_schedules').upsert(record, { onConflict: 'id' });
     broadcastSyncEvent('visit_schedules', { id: record.id });
     return res.json({ ok: true, item: record });
   } catch (err) {
@@ -1302,11 +2373,14 @@ app.delete('/api/visit-schedules/:id', async (req, res) => {
     const auth = await authorizePortalMutation(req, { requireAdmin: false });
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const id = String(req.params.id || '').trim().slice(0, 64);
+    const sb = getDbClient(req);
+    if (sb) {
+      const del = await sb.from('visit_schedules').delete().eq('id', id);
+      if (del.error) return sendDbError(res, del.error, 'Gagal menghapus jadwal visit dari database.');
+    }
     const cur = readJsonData('visit-schedules.json', []);
     const next = (Array.isArray(cur) ? cur : []).filter((x) => x && x.id !== id);
     writeJsonData('visit-schedules.json', next);
-    const sb = getServiceRoleSupabase() || getServerSupabase();
-    if (sb) await sb.from('visit_schedules').delete().eq('id', id);
     broadcastSyncEvent('visit_schedules', { deletedId: id });
     return res.json({ ok: true, id });
   } catch (err) {
@@ -1318,11 +2392,11 @@ app.delete('/api/visit-schedules/:id', async (req, res) => {
 /* ---------- Workspace Room Chat (History, Edit, Delete, Clear) ---------- */
 app.get('/api/chats', async (req, res) => {
   try {
+    const auth = await authorizePortalMutation(req, { allowClient: true });
+    if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const roomId = String(req.query.room_id || '').trim().slice(0, 80);
     let items = readJsonData('workspace-chats.json', []);
-    const authHdr = String(req.headers.authorization || '');
-    const bearer = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
-    const sb = getServiceRoleSupabase() || getServerSupabase(bearer);
+    const sb = getDbClient(req);
     if (sb) {
       let q = sb.from('workspace_chats').select('*').order('created_at', { ascending: true }).limit(250);
       if (roomId) q = q.eq('room_id', roomId);
@@ -1330,6 +2404,11 @@ app.get('/api/chats', async (req, res) => {
       if (!r.error && Array.isArray(r.data)) items = r.data;
     } else if (roomId && Array.isArray(items)) {
       items = items.filter((x) => x && x.room_id === roomId);
+    }
+    if (auth.isClient) {
+      const allowedRooms = new Set((auth.assignedClientIds || []).map((cid) => `#klien-${String(cid).toLowerCase()}`));
+      (auth.assignedBrands || []).forEach((b) => allowedRooms.add(`#klien-${slugClientId(b)}`));
+      items = (Array.isArray(items) ? items : []).filter((m) => m && allowedRooms.has(String(m.room_id || '').toLowerCase()));
     }
     res.setHeader('Cache-Control', 'no-store');
     return res.json({ ok: true, items: Array.isArray(items) ? items : [] });
@@ -1340,21 +2419,32 @@ app.get('/api/chats', async (req, res) => {
 
 app.post('/api/chats', async (req, res) => {
   try {
+    const auth = await authorizePortalMutation(req, { allowClient: true });
+    if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const b = req.body && typeof req.body === 'object' ? req.body : {};
     const message = String(b.message || '').trim().slice(0, 2000);
     if (!message) return res.status(400).json({ error: 'Pesan tidak boleh kosong.' });
-    const portalUser = String(req.headers['x-portal-user'] || b.sender_email || '').trim().slice(0, 160);
-    const rawRole = String(req.headers['x-portal-role'] || b.sender_role || 'PIC').trim().slice(0, 80);
-    const positionLabel = PortalSchema.positionLabelOf({ position_title: b.sender_role, role: rawRole }, rawRole);
+    const roomId = String(b.room_id || '#global-tim').trim().slice(0, 80);
+    if (auth.isClient) {
+      const allowedRooms = new Set((auth.assignedClientIds || []).map((cid) => `#klien-${String(cid).toLowerCase()}`));
+      (auth.assignedBrands || []).forEach((br) => allowedRooms.add(`#klien-${slugClientId(br)}`));
+      if (allowedRooms.size && !allowedRooms.has(roomId.toLowerCase())) {
+        return res.status(403).json({ error: 'Anda tidak memiliki akses mengirim pesan ke room ini.' });
+      }
+    }
+    const positionLabel = PortalSchema.positionLabelOf(
+      { position_title: (auth.user && auth.user.position_title) || b.sender_role, role: auth.role },
+      auth.role
+    );
     const mentions = Array.isArray(b.mentions) ? b.mentions.slice(0, 20) : PortalSchema.extractChatMentions(message, []);
     const now = new Date().toISOString();
     const record = {
       id: String(b.id || ('chat-' + Date.now().toString(36) + '-' + crypto.randomBytes(2).toString('hex'))).slice(0, 64),
-      room_id: String(b.room_id || '#global-tim').trim().slice(0, 80),
-      sender_email: portalUser || 'tim@mudagroup.id',
-      sender_name: String(b.sender_name || portalUser || 'Anggota Tim').trim().slice(0, 120),
+      room_id: roomId,
+      sender_email: auth.email,
+      sender_name: String((auth.user && (auth.user.name || auth.user.full_name)) || b.sender_name || auth.email).trim().slice(0, 120),
       sender_role: positionLabel,
-      avatar_url: PortalSchema.safeProfileImageUrl(b.avatar_url || b.sender_avatar || ''),
+      avatar_url: PortalSchema.safeProfileImageUrl((auth.user && auth.user.avatar_url) || b.avatar_url || b.sender_avatar || ''),
       message,
       attachment_url: PortalSchema.safeExternalUrl(b.attachment_url || ''),
       mentions,
@@ -1362,14 +2452,17 @@ app.post('/api/chats', async (req, res) => {
       created_at: b.created_at || now,
       updated_at: now,
     };
+    const sb = getDbClient(req);
+    if (sb) {
+      const up = await sb.from('workspace_chats').upsert(record, { onConflict: 'id' });
+      if (up.error) return sendDbError(res, up.error, 'Gagal mengirim pesan room chat ke database.');
+    }
     const arr = readJsonData('workspace-chats.json', []);
     const list = Array.isArray(arr) ? arr.slice() : [];
     const exIdx = list.findIndex((x) => x && x.id === record.id);
     if (exIdx >= 0) list[exIdx] = { ...list[exIdx], ...record };
     else list.push(record);
     writeJsonData('workspace-chats.json', list.slice(-300));
-    const sb = getServiceRoleSupabase() || getServerSupabase();
-    if (sb) await sb.from('workspace_chats').upsert(record, { onConflict: 'id' });
     broadcastSyncEvent('chats', { room_id: record.room_id, id: record.id });
     return res.status(201).json({ ok: true, item: record });
   } catch (err) {
@@ -1380,32 +2473,41 @@ app.post('/api/chats', async (req, res) => {
 
 app.patch('/api/chats/:id', async (req, res) => {
   try {
+    const auth = await authorizePortalMutation(req, { allowClient: true });
+    if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const id = String(req.params.id || '').trim().slice(0, 64);
     const b = req.body && typeof req.body === 'object' ? req.body : {};
     const message = String(b.message || '').trim().slice(0, 2000);
     if (!id || !message) return res.status(400).json({ error: 'Pesan hasil edit tidak boleh kosong.' });
-    const portalUser = String(req.headers['x-portal-user'] || b.sender_email || '').trim().toLowerCase();
-    const portalRole = String(req.headers['x-portal-role'] || '').trim().toLowerCase();
+
+    const sb = getDbClient(req);
+    let targetOwner = '';
+    if (sb) {
+      const cur = await sb.from('workspace_chats').select('id, sender_email').eq('id', id).maybeSingle();
+      if (cur.error) return sendDbError(res, cur.error, 'Gagal memeriksa pesan chat.');
+      if (!cur.data) return res.status(404).json({ error: 'Pesan tidak ditemukan.' });
+      targetOwner = String(cur.data.sender_email || '').trim().toLowerCase();
+    } else {
+      const arr = readJsonData('workspace-chats.json', []);
+      const hit = (Array.isArray(arr) ? arr : []).find((x) => x && x.id === id);
+      if (hit) targetOwner = String(hit.sender_email || '').trim().toLowerCase();
+    }
+    if (targetOwner && targetOwner !== auth.email && !auth.isSuperAdmin) {
+      return res.status(403).json({ error: 'Hanya pengirim pesan atau Super Admin yang dapat mengedit pesan ini.' });
+    }
+
+    const mentions = Array.isArray(b.mentions) ? b.mentions.slice(0, 20) : PortalSchema.extractChatMentions(message, []);
+    const updatedAt = new Date().toISOString();
+    if (sb) {
+      const up = await sb.from('workspace_chats').update({ message, mentions, is_edited: true, updated_at: updatedAt }).eq('id', id);
+      if (up.error) return sendDbError(res, up.error, 'Gagal mengubah pesan chat di database.');
+    }
     const arr = readJsonData('workspace-chats.json', []);
     const list = Array.isArray(arr) ? arr.slice() : [];
     const idx = list.findIndex((x) => x && x.id === id);
-    const target = idx >= 0 ? list[idx] : null;
-    if (target) {
-      const owner = String(target.sender_email || '').trim().toLowerCase();
-      const isBoss = ['direktur', 'super_admin', 'manajer', 'manajer_operasional'].includes(portalRole);
-      if (owner && portalUser && owner !== portalUser && !isBoss) {
-        return res.status(403).json({ error: 'Hanya pengirim pesan atau Direktur yang dapat mengedit pesan ini.' });
-      }
-    }
-    const mentions = Array.isArray(b.mentions) ? b.mentions.slice(0, 20) : PortalSchema.extractChatMentions(message, []);
-    const updatedAt = new Date().toISOString();
     if (idx >= 0) {
       list[idx] = { ...list[idx], message, mentions, is_edited: true, updated_at: updatedAt };
       writeJsonData('workspace-chats.json', list);
-    }
-    const sb = getServiceRoleSupabase() || getServerSupabase();
-    if (sb) {
-      await sb.from('workspace_chats').update({ message, mentions, is_edited: true, updated_at: updatedAt }).eq('id', id);
     }
     const updatedItem = idx >= 0 ? list[idx] : { id, message, mentions, is_edited: true, updated_at: updatedAt };
     broadcastSyncEvent('chats', { action: 'edit', id });
@@ -1418,24 +2520,32 @@ app.patch('/api/chats/:id', async (req, res) => {
 
 app.delete('/api/chats/:id', async (req, res) => {
   try {
+    const auth = await authorizePortalMutation(req, { allowClient: true });
+    if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const id = String(req.params.id || '').trim().slice(0, 64);
     if (!id) return res.status(400).json({ error: 'ID pesan tidak valid.' });
-    const portalUser = String(req.headers['x-portal-user'] || '').trim().toLowerCase();
-    const portalRole = String(req.headers['x-portal-role'] || '').trim().toLowerCase();
-    const arr = readJsonData('workspace-chats.json', []);
-    const list = Array.isArray(arr) ? arr.slice() : [];
-    const target = list.find((x) => x && x.id === id);
-    if (target) {
-      const owner = String(target.sender_email || '').trim().toLowerCase();
-      const isBoss = ['direktur', 'super_admin', 'manajer', 'manajer_operasional'].includes(portalRole);
-      if (owner && portalUser && owner !== portalUser && !isBoss) {
-        return res.status(403).json({ error: 'Hanya pengirim pesan atau Direktur yang dapat menghapus pesan ini.' });
-      }
+
+    const sb = getDbClient(req);
+    let targetOwner = '';
+    if (sb) {
+      const cur = await sb.from('workspace_chats').select('id, sender_email').eq('id', id).maybeSingle();
+      if (cur.error) return sendDbError(res, cur.error, 'Gagal memeriksa pesan chat.');
+      if (cur.data) targetOwner = String(cur.data.sender_email || '').trim().toLowerCase();
+    } else {
+      const arr = readJsonData('workspace-chats.json', []);
+      const hit = (Array.isArray(arr) ? arr : []).find((x) => x && x.id === id);
+      if (hit) targetOwner = String(hit.sender_email || '').trim().toLowerCase();
     }
-    const next = list.filter((x) => x && x.id !== id);
+    if (targetOwner && targetOwner !== auth.email && !auth.isSuperAdmin) {
+      return res.status(403).json({ error: 'Hanya pengirim pesan atau Super Admin yang dapat menghapus pesan ini.' });
+    }
+    if (sb) {
+      const del = await sb.from('workspace_chats').delete().eq('id', id);
+      if (del.error) return sendDbError(res, del.error, 'Gagal menghapus pesan chat dari database.');
+    }
+    const arr = readJsonData('workspace-chats.json', []);
+    const next = (Array.isArray(arr) ? arr : []).filter((x) => x && x.id !== id);
     writeJsonData('workspace-chats.json', next);
-    const sb = getServiceRoleSupabase() || getServerSupabase();
-    if (sb) await sb.from('workspace_chats').delete().eq('id', id);
     broadcastSyncEvent('chats', { action: 'delete', deletedId: id });
     return res.json({ ok: true, id });
   } catch (err) {
@@ -1446,20 +2556,20 @@ app.delete('/api/chats/:id', async (req, res) => {
 
 app.delete('/api/chats', async (req, res) => {
   try {
-    const portalRole = String(req.headers['x-portal-role'] || '').trim().toLowerCase();
-    if (portalRole === 'klien' || portalRole === 'client') {
-      return res.status(403).json({ error: 'Klien tidak memiliki izin membersihkan seluruh chat.' });
-    }
+    const auth = await authorizePortalMutation(req, { requireSuperAdmin: true });
+    if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const roomId = String(req.query.room_id || (req.body && req.body.room_id) || '').trim().slice(0, 80);
+    const sb = getDbClient(req);
+    if (sb) {
+      const del = roomId && roomId !== 'ALL'
+        ? await sb.from('workspace_chats').delete().eq('room_id', roomId)
+        : await sb.from('workspace_chats').delete().neq('id', '');
+      if (del.error) return sendDbError(res, del.error, 'Gagal membersihkan riwayat chat dari database.');
+    }
     const arr = readJsonData('workspace-chats.json', []);
     const list = Array.isArray(arr) ? arr.slice() : [];
     const next = roomId && roomId !== 'ALL' ? list.filter((x) => x && x.room_id !== roomId) : [];
     writeJsonData('workspace-chats.json', next);
-    const sb = getServiceRoleSupabase() || getServerSupabase();
-    if (sb) {
-      if (roomId && roomId !== 'ALL') await sb.from('workspace_chats').delete().eq('room_id', roomId);
-      else await sb.from('workspace_chats').delete().neq('id', '');
-    }
     broadcastSyncEvent('chats', { action: 'clear', room_id: roomId || 'ALL' });
     return res.json({ ok: true, room_id: roomId || 'ALL', remaining: next.length });
   } catch (err) {
@@ -1471,10 +2581,10 @@ app.delete('/api/chats', async (req, res) => {
 /* ---------- Validasi TTD & Portal Sync Snapshot ---------- */
 app.get('/api/validations', async (req, res) => {
   try {
+    const auth = await authorizePortalMutation(req, { allowClient: true });
+    if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     let items = readJsonData('document-validations.json', []);
-    const authHdr = String(req.headers.authorization || '');
-    const bearer = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
-    const sb = getServiceRoleSupabase() || getServerSupabase(bearer);
+    const sb = getDbClient(req);
     if (sb) {
       const r = await sb.from('document_validations').select('*').order('validated_at', { ascending: false }).limit(200);
       if (!r.error && Array.isArray(r.data)) items = r.data;
@@ -1492,7 +2602,9 @@ app.post('/api/validations', async (req, res) => {
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const b = req.body && typeof req.body === 'object' ? req.body : {};
     const docTitle = String(b.doc_title || b.document_title || '').trim().slice(0, 180);
-    const signerName = String(b.signer_name || auth.email || '').trim().slice(0, 120);
+    const signerName = auth.isSuperAdmin
+      ? String(b.signer_name || (auth.user && auth.user.name) || auth.email || '').trim().slice(0, 120)
+      : String((auth.user && (auth.user.full_name || auth.user.name)) || b.signer_name || auth.email || '').trim().slice(0, 120);
     const sigUrl = PortalSchema.safeSignatureDataUrl(b.signature_data_url || '');
     if (!docTitle) return res.status(400).json({ error: 'Pilih atau isi nama dokumen yang divalidasi.' });
     if (!sigUrl) return res.status(400).json({ error: 'Silakan buat tanda tangan digital pada kanvas terlebih dahulu.' });
@@ -1509,22 +2621,25 @@ app.post('/api/validations', async (req, res) => {
       doc_title: docTitle,
       doc_number: docNum,
       signer_name: signerName,
-      signer_role: PortalSchema.positionLabelOf({ position_title: b.signer_role || auth.role }, auth.role),
-      signer_email: String(b.signer_email || auth.email || '').trim().slice(0, 160),
+      signer_role: PortalSchema.positionLabelOf({ position_title: (auth.user && auth.user.position_title) || b.signer_role || auth.role }, auth.role),
+      signer_email: auth.isSuperAdmin ? String(b.signer_email || auth.email).trim().slice(0, 160) : auth.email,
       signature_data_url: sigUrl,
       verification_hash: String(b.verification_hash || ('MG-TTD-' + hashRaw.slice(0, 10).toUpperCase())).slice(0, 32),
       status: statusVal,
       note: noteVal,
       validated_at: verifiedAt,
     };
+    const sb = getDbClient(req);
+    if (sb) {
+      const up = await sb.from('document_validations').upsert(dbRecord, { onConflict: 'id' });
+      if (up.error) return sendDbError(res, up.error, 'Gagal menyimpan validasi TTD ke database.');
+    }
     const arr = readJsonData('document-validations.json', []);
     const list = Array.isArray(arr) ? arr.slice() : [];
     const exIdx = list.findIndex((x) => x && x.id === dbRecord.id);
     if (exIdx >= 0) list[exIdx] = dbRecord;
     else list.unshift(dbRecord);
     writeJsonData('document-validations.json', list.slice(0, 300));
-    const sb = getServiceRoleSupabase() || getServerSupabase();
-    if (sb) await sb.from('document_validations').upsert(dbRecord, { onConflict: 'id' });
     broadcastSyncEvent('validations', { id: dbRecord.id });
     return res.status(201).json({
       ok: true,
@@ -1541,14 +2656,22 @@ app.delete('/api/validations/:id', async (req, res) => {
     const auth = await authorizePortalMutation(req, { requireAdmin: false });
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const id = String(req.params.id || '').trim().slice(0, 64);
+    const sb = getDbClient(req);
+    if (sb) {
+      if (!auth.isSuperAdmin) {
+        const cur = await sb.from('document_validations').select('signer_email').or(`id.eq.${id},doc_id.eq.${id}`).limit(1).maybeSingle();
+        if (cur && cur.data && cur.data.signer_email && String(cur.data.signer_email).toLowerCase() !== auth.email) {
+          return res.status(403).json({ error: 'Hanya pemilik validasi atau Super Admin yang dapat menghapus validasi ini.' });
+        }
+      }
+      const d1 = await sb.from('document_validations').delete().eq('id', id);
+      if (d1.error) return sendDbError(res, d1.error, 'Gagal menghapus validasi tanda tangan.');
+      const d2 = await sb.from('document_validations').delete().eq('doc_id', id);
+      if (d2.error) return sendDbError(res, d2.error, 'Gagal menghapus validasi tanda tangan terkait.');
+    }
     const arr = readJsonData('document-validations.json', []);
     const next = (Array.isArray(arr) ? arr : []).filter((x) => x && x.id !== id && x.doc_id !== id);
     writeJsonData('document-validations.json', next);
-    const sb = getServiceRoleSupabase() || getServerSupabase();
-    if (sb) {
-      await sb.from('document_validations').delete().eq('id', id);
-      await sb.from('document_validations').delete().eq('doc_id', id);
-    }
     broadcastSyncEvent('validations', { deletedId: id });
     return res.json({ ok: true, id });
   } catch (err) {
@@ -1560,18 +2683,19 @@ app.delete('/api/validations/:id', async (req, res) => {
 /* ---------- Koleksi Tanda Tangan Digital per Akun (Add, Delete, Set Default) ---------- */
 app.get('/api/user-signatures', async (req, res) => {
   try {
-    const authHdr = String(req.headers.authorization || '');
-    const bearer = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
-    const ownerFilter = String(req.query.owner_email || req.headers['x-portal-user'] || '').trim().toLowerCase();
+    const auth = await authorizePortalMutation(req, { allowClient: true });
+    if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
+    const wantAll = req.query.all === '1' && auth.isSuperAdmin;
+    const ownerFilter = wantAll ? '' : (auth.isSuperAdmin && req.query.owner_email ? String(req.query.owner_email).trim().toLowerCase() : auth.email);
     let items = readJsonData('user-signatures.json', []);
     if (!Array.isArray(items)) items = [];
-    const sb = getServiceRoleSupabase() || getServerSupabase(bearer);
+    const sb = getDbClient(req);
     if (sb) {
       let q = sb.from('user_signatures').select('*').order('is_default', { ascending: false }).order('updated_at', { ascending: false }).limit(200);
-      if (ownerFilter && req.query.all !== '1') q = q.ilike('owner_email', ownerFilter);
+      if (ownerFilter) q = q.ilike('owner_email', ownerFilter);
       const r = await q;
       if (!r.error && Array.isArray(r.data)) items = r.data;
-    } else if (ownerFilter && req.query.all !== '1') {
+    } else if (ownerFilter) {
       items = items.filter((s) => s && String(s.owner_email || '').toLowerCase() === ownerFilter);
     }
     const clean = items.map(PortalSchema.normalizeUserSignature).filter(Boolean);
@@ -1584,25 +2708,33 @@ app.get('/api/user-signatures', async (req, res) => {
 
 app.post('/api/user-signatures', async (req, res) => {
   try {
-    const auth = await authorizePortalMutation(req, { requireAdmin: false });
+    const auth = await authorizePortalMutation(req, { allowClient: true });
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const b = req.body && typeof req.body === 'object' ? req.body : {};
     const sigUrl = PortalSchema.safeSignatureDataUrl(b.signature_data_url || b.dataUrl || '');
     if (!sigUrl) return res.status(400).json({ error: 'Gambar atau goresan TTD digital wajib diisi terlebih dahulu.' });
-    const ownerEmail = PortalSchema.normEmail(b.owner_email || auth.email);
+    const ownerEmail = auth.isSuperAdmin && b.owner_email ? PortalSchema.normEmail(b.owner_email) : PortalSchema.normEmail(auth.email);
     const id = String(b.id || ('sig-' + Date.now().toString(36) + '-' + crypto.randomBytes(2).toString('hex'))).trim().slice(0, 64);
     const now = new Date().toISOString();
     const record = {
       id,
       owner_email: ownerEmail,
       label: String(b.label || 'TTD Utama').trim().slice(0, 80) || 'TTD Utama',
-      signer_name: String(b.signer_name || ownerEmail).trim().slice(0, 120),
-      signer_role: PortalSchema.positionLabelOf({ position_title: b.signer_role || auth.role }, auth.role),
+      signer_name: String(b.signer_name || (auth.user && auth.user.name) || ownerEmail).trim().slice(0, 120),
+      signer_role: PortalSchema.positionLabelOf({ position_title: (auth.user && auth.user.position_title) || b.signer_role || auth.role }, auth.role),
       signature_data_url: sigUrl,
       is_default: Boolean(b.is_default),
       created_at: b.created_at || now,
       updated_at: now,
     };
+    const sb = getDbClient(req);
+    if (sb) {
+      if (record.is_default) {
+        await sb.from('user_signatures').update({ is_default: false }).ilike('owner_email', ownerEmail);
+      }
+      const up = await sb.from('user_signatures').upsert(record, { onConflict: 'id' });
+      if (up.error) return sendDbError(res, up.error, 'Gagal menyimpan tanda tangan digital ke database.');
+    }
     const arr = readJsonData('user-signatures.json', []);
     const list = Array.isArray(arr) ? arr.slice() : [];
     const ownerExisting = list.filter((s) => s && PortalSchema.normEmail(s.owner_email) === ownerEmail);
@@ -1616,16 +2748,6 @@ app.post('/api/user-signatures', async (req, res) => {
     if (idx >= 0) list[idx] = { ...list[idx], ...record };
     else list.unshift(record);
     writeJsonData('user-signatures.json', list.slice(0, 400));
-
-    const authHdr = String(req.headers.authorization || '');
-    const bearer = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
-    const sb = getServiceRoleSupabase() || getServerSupabase(bearer);
-    if (sb) {
-      if (record.is_default) {
-        await sb.from('user_signatures').update({ is_default: false }).ilike('owner_email', ownerEmail);
-      }
-      await sb.from('user_signatures').upsert(record, { onConflict: 'id' });
-    }
     broadcastSyncEvent('user_signatures', { id: record.id, owner_email: ownerEmail });
     return res.status(201).json({ ok: true, item: record });
   } catch (err) {
@@ -1636,13 +2758,26 @@ app.post('/api/user-signatures', async (req, res) => {
 
 app.patch('/api/user-signatures/:id/default', async (req, res) => {
   try {
-    const auth = await authorizePortalMutation(req, { requireAdmin: false });
+    const auth = await authorizePortalMutation(req, { allowClient: true });
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const id = String(req.params.id || '').trim().slice(0, 64);
+    const sb = getDbClient(req);
+    let ownerEmail = PortalSchema.normEmail(auth.email);
+    if (sb) {
+      const cur = await sb.from('user_signatures').select('owner_email').eq('id', id).maybeSingle();
+      if (cur.error) return sendDbError(res, cur.error, 'Gagal memeriksa TTD.');
+      if (!cur.data) return res.status(404).json({ error: 'Tanda tangan tidak ditemukan.' });
+      ownerEmail = PortalSchema.normEmail(cur.data.owner_email);
+      if (ownerEmail !== PortalSchema.normEmail(auth.email) && !auth.isSuperAdmin) {
+        return res.status(403).json({ error: 'Anda tidak memiliki izin mengubah TTD pengguna lain.' });
+      }
+      const now = new Date().toISOString();
+      await sb.from('user_signatures').update({ is_default: false }).ilike('owner_email', ownerEmail);
+      const up = await sb.from('user_signatures').update({ is_default: true, updated_at: now }).eq('id', id);
+      if (up.error) return sendDbError(res, up.error, 'Gagal mengatur TTD default.');
+    }
     const arr = readJsonData('user-signatures.json', []);
     const list = Array.isArray(arr) ? arr.slice() : [];
-    const target = list.find((s) => s && s.id === id);
-    const ownerEmail = PortalSchema.normEmail((target && target.owner_email) || auth.email);
     const now = new Date().toISOString();
     list.forEach((s) => {
       if (s && PortalSchema.normEmail(s.owner_email) === ownerEmail) {
@@ -1651,14 +2786,6 @@ app.patch('/api/user-signatures/:id/default', async (req, res) => {
       }
     });
     writeJsonData('user-signatures.json', list);
-
-    const authHdr = String(req.headers.authorization || '');
-    const bearer = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
-    const sb = getServiceRoleSupabase() || getServerSupabase(bearer);
-    if (sb) {
-      await sb.from('user_signatures').update({ is_default: false }).ilike('owner_email', ownerEmail);
-      await sb.from('user_signatures').update({ is_default: true, updated_at: now }).eq('id', id);
-    }
     broadcastSyncEvent('user_signatures', { id, owner_email: ownerEmail });
     return res.json({ ok: true, id });
   } catch (err) {
@@ -1669,16 +2796,22 @@ app.patch('/api/user-signatures/:id/default', async (req, res) => {
 
 app.delete('/api/user-signatures/:id', async (req, res) => {
   try {
-    const auth = await authorizePortalMutation(req, { requireAdmin: false });
+    const auth = await authorizePortalMutation(req, { allowClient: true });
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const id = String(req.params.id || '').trim().slice(0, 64);
+    const sb = getDbClient(req);
+    if (sb) {
+      const cur = await sb.from('user_signatures').select('owner_email').eq('id', id).maybeSingle();
+      if (cur.error) return sendDbError(res, cur.error, 'Gagal memeriksa TTD.');
+      if (cur.data && PortalSchema.normEmail(cur.data.owner_email) !== PortalSchema.normEmail(auth.email) && !auth.isSuperAdmin) {
+        return res.status(403).json({ error: 'Anda tidak memiliki izin menghapus TTD pengguna lain.' });
+      }
+      const del = await sb.from('user_signatures').delete().eq('id', id);
+      if (del.error) return sendDbError(res, del.error, 'Gagal menghapus tanda tangan dari database.');
+    }
     const arr = readJsonData('user-signatures.json', []);
     const next = (Array.isArray(arr) ? arr : []).filter((s) => s && s.id !== id);
     writeJsonData('user-signatures.json', next);
-    const authHdr = String(req.headers.authorization || '');
-    const bearer = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
-    const sb = getServiceRoleSupabase() || getServerSupabase(bearer);
-    if (sb) await sb.from('user_signatures').delete().eq('id', id);
     broadcastSyncEvent('user_signatures', { deletedId: id });
     return res.json({ ok: true, id });
   } catch (err) {
@@ -1689,6 +2822,9 @@ app.delete('/api/user-signatures/:id', async (req, res) => {
 
 app.get('/api/portal-sync', async (req, res) => {
   try {
+    const auth = await authorizePortalMutation(req, { allowClient: true });
+    if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+
     let tpShared = readJsonData('portal-tp-shared.json', {});
     let extShared = readJsonData('portal-ext-shared.json', {});
     const chats = readJsonData('workspace-chats.json', null);
@@ -1700,9 +2836,7 @@ app.get('/api/portal-sync', async (req, res) => {
     const recommendations = readJsonData('client-recommendations.json', null);
     const monitoring = readJsonData('client-monitoring.json', null);
 
-    const authHdr = String(req.headers.authorization || '');
-    const bearer = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
-    const sb = getServiceRoleSupabase() || getServerSupabase(bearer);
+    const sb = getDbClient(req);
     let sbCal = null;
     let sbVisits = null;
     let sbChats = null;
@@ -1717,45 +2851,98 @@ app.get('/api/portal-sync', async (req, res) => {
     let sbMon = null;
     let sbInc = null;
     if (sb) {
-      const [cRes, vRes, chRes, valRes, sigRes, uRes, clRes, aRes, kolRes, finRes, recRes, monRes, incRes, snapRes] = await Promise.all([
+      const canSeeFinance = auth.isSuperAdmin || auth.isSecretary;
+      const [cRes, vRes, chRes, valRes, sigRes, uRes, ucRes, clRes, aRes, kolRes, finRes, recRes, monRes, incRes, snapRes] = await Promise.all([
         sb.from('content_calendar').select('*').limit(500),
         sb.from('visit_schedules').select('*').order('visit_date', { ascending: true }).limit(400),
         sb.from('workspace_chats').select('*').order('created_at', { ascending: true }).limit(250),
         sb.from('document_validations').select('*').order('validated_at', { ascending: false }).limit(200),
-        sb.from('user_signatures').select('*').order('is_default', { ascending: false }).order('updated_at', { ascending: false }).limit(200),
-        sb.from('app_users').select('*').limit(200),
-        sb.from('clients').select('*').limit(200),
+        (auth.isSuperAdmin
+          ? sb.from('user_signatures').select('*').order('is_default', { ascending: false }).order('updated_at', { ascending: false }).limit(200)
+          : sb.from('user_signatures').select('*').ilike('owner_email', auth.email).order('is_default', { ascending: false }).order('updated_at', { ascending: false }).limit(100)),
+        (auth.isClient
+          ? sb.from('app_users').select('*').ilike('email', auth.email).limit(1)
+          : sb.from('app_users').select('*').limit(500)),
+        sb.from('user_clients').select('user_id, client_id').limit(2000).then((r) => (r.error ? { data: [] } : r)),
+        sb.from('clients').select('*').order('name', { ascending: true }).limit(300),
         sb.from('media_assets').select('*').limit(400),
         sb.from('kol_details').select('*').order('created_at', { ascending: false }).limit(400),
-        sb.from('finance_records').select('*').order('date', { ascending: false }).limit(400),
+        (canSeeFinance ? sb.from('finance_records').select('*').order('date', { ascending: false }).limit(400) : Promise.resolve({ data: null })),
         sb.from('client_recommendations').select('*').order('rec_date', { ascending: false }).limit(300),
         sb.from('client_monitoring').select('*').order('mon_date', { ascending: false }).limit(300),
         sb.from('client_incidents').select('*').order('created_at', { ascending: false }).limit(300),
-        sb.from('portal_records').select('id,payload').in('id', ['shared_tp_snapshot', 'shared_ext_snapshot']),
+        sb.from('portal_records').select('id,payload,updated_at').in('id', ['shared_tp_snapshot', 'shared_ext_snapshot']),
       ]);
-      if (!cRes.error && Array.isArray(cRes.data)) sbCal = cRes.data;
-      if (!vRes.error && Array.isArray(vRes.data)) sbVisits = vRes.data;
-      if (!chRes.error && Array.isArray(chRes.data)) sbChats = chRes.data;
+      const clientMap = new Map();
+      if (!clRes.error && Array.isArray(clRes.data)) {
+        clRes.data.forEach((c) => {
+          if (!c) return;
+          if (c.id) clientMap.set(String(c.id).toLowerCase(), c);
+          if (c.name) clientMap.set(String(c.name).toLowerCase(), c);
+        });
+        sbClients = auth.isClient
+          ? clRes.data.filter((c) => canAuthAccessBrand(auth, c.name, c.id))
+          : clRes.data;
+      }
+      if (!uRes.error && Array.isArray(uRes.data)) {
+        const joinByUser = new Map();
+        (ucRes.data || []).forEach((j) => {
+          if (!j || !j.user_id) return;
+          if (!joinByUser.has(j.user_id)) joinByUser.set(j.user_id, []);
+          joinByUser.get(j.user_id).push(j);
+        });
+        sbUsers = uRes.data.map((u) => {
+          const { client_ids, brands } = extractUserClientArrays(u, joinByUser.get(u.id) || [], clientMap);
+          return { ...u, client_ids, brands, client_id: u.client_id || client_ids[0] || '', brand: u.brand || brands[0] || null };
+        });
+      }
+      const filterBrand = (rows) => (!auth.isClient && !(auth.assignedClientIds && auth.assignedClientIds.length && !auth.isSuperAdmin))
+        ? rows
+        : rows.filter((x) => canAuthAccessBrand(auth, x && x.brand, x && x.client_id));
+      if (!cRes.error && Array.isArray(cRes.data)) sbCal = filterBrand(cRes.data);
+      if (!vRes.error && Array.isArray(vRes.data)) sbVisits = filterBrand(vRes.data).map((row) => ({ ...row, status: normalizeVisitStatus(row.status) }));
+      if (!chRes.error && Array.isArray(chRes.data)) {
+        sbChats = auth.isClient
+          ? chRes.data.filter((m) => (auth.assignedClientIds || []).some((cid) => String(m.room_id || '').toLowerCase() === `#klien-${String(cid).toLowerCase()}`))
+          : chRes.data;
+      }
       if (!valRes.error && Array.isArray(valRes.data)) sbVals = valRes.data;
       if (!sigRes.error && Array.isArray(sigRes.data)) sbSigs = sigRes.data;
-      if (!uRes.error && Array.isArray(uRes.data)) sbUsers = uRes.data;
-      if (!clRes.error && Array.isArray(clRes.data)) sbClients = clRes.data;
-      if (!aRes.error && Array.isArray(aRes.data)) sbAssets = aRes.data;
-      if (!kolRes.error && Array.isArray(kolRes.data)) sbKol = kolRes.data;
-      if (!finRes.error && Array.isArray(finRes.data)) sbFin = finRes.data;
-      if (!recRes.error && Array.isArray(recRes.data)) sbRec = recRes.data;
-      if (!monRes.error && Array.isArray(monRes.data)) sbMon = monRes.data;
-      if (!incRes.error && Array.isArray(incRes.data)) sbInc = incRes.data;
+      if (!aRes.error && Array.isArray(aRes.data)) sbAssets = filterBrand(aRes.data);
+      if (!kolRes.error && Array.isArray(kolRes.data)) sbKol = filterBrand(kolRes.data);
+      if (canSeeFinance && finRes && !finRes.error && Array.isArray(finRes.data)) sbFin = finRes.data;
+      if (!recRes.error && Array.isArray(recRes.data)) sbRec = filterBrand(recRes.data);
+      if (!monRes.error && Array.isArray(monRes.data)) sbMon = filterBrand(monRes.data);
+      if (!incRes.error && Array.isArray(incRes.data)) sbInc = filterBrand(incRes.data);
+
+      // Compare timestamps so stale portal_records snapshot NEVER overwrites newer server_state!
       if (!snapRes.error && Array.isArray(snapRes.data)) {
         snapRes.data.forEach((row) => {
-          if (row && row.id === 'shared_tp_snapshot' && row.payload && typeof row.payload === 'object') {
-            tpShared = { ...tpShared, ...row.payload };
+          if (!row || !row.payload || typeof row.payload !== 'object') return;
+          const snapTs = Date.parse(row.payload._updatedAt || row.updated_at || '') || 0;
+          if (row.id === 'shared_tp_snapshot') {
+            const curTs = Date.parse((tpShared && tpShared._updatedAt) || '') || 0;
+            if (snapTs >= curTs) tpShared = { ...tpShared, ...row.payload };
           }
-          if (row && row.id === 'shared_ext_snapshot' && row.payload && typeof row.payload === 'object') {
-            extShared = { ...extShared, ...row.payload };
+          if (row.id === 'shared_ext_snapshot') {
+            const curTs = Date.parse((extShared && extShared._updatedAt) || '') || 0;
+            if (snapTs >= curTs) extShared = { ...extShared, ...row.payload };
           }
         });
       }
+    }
+
+    const canSeeFinance = auth.isSuperAdmin || auth.isSecretary;
+    if (auth.isClient && extShared && typeof extShared === 'object') {
+      extShared = {
+        ...extShared,
+        payments: undefined,
+        pay: undefined,
+        keu: undefined,
+        pph: undefined,
+        employees: undefined,
+        clientSalaries: undefined,
+      };
     }
 
     res.setHeader('Cache-Control', 'no-store');
@@ -1769,7 +2956,7 @@ app.get('/api/portal-sync', async (req, res) => {
       documentValidations: Array.isArray(sbVals) ? sbVals : (Array.isArray(validations) ? validations : undefined),
       userSignatures: Array.isArray(sbSigs) ? sbSigs : (Array.isArray(userSignatures) ? userSignatures : undefined),
       kolDetails: Array.isArray(sbKol) ? sbKol : (Array.isArray(kolDetails) ? kolDetails : undefined),
-      financeRecords: Array.isArray(sbFin) ? sbFin : (Array.isArray(financeRecords) ? financeRecords : undefined),
+      financeRecords: canSeeFinance ? (Array.isArray(sbFin) ? sbFin : (Array.isArray(financeRecords) ? financeRecords : undefined)) : undefined,
       recommendations: Array.isArray(sbRec) ? sbRec : (Array.isArray(recommendations) ? recommendations : undefined),
       monitoring: Array.isArray(sbMon) ? sbMon : (Array.isArray(monitoring) ? monitoring : undefined),
       sbCal,
@@ -1777,10 +2964,18 @@ app.get('/api/portal-sync', async (req, res) => {
       sbClients,
       sbAssets,
       sbIncidents: sbInc,
+      currentUser: auth.user ? {
+        id: auth.userId,
+        email: auth.email,
+        role: auth.role,
+        portal_role_id: auth.portalRoleId,
+        client_ids: auth.assignedClientIds,
+        brands: auth.assignedBrands,
+      } : undefined,
     });
   } catch (err) {
     console.warn('[Portal Sync GET]', err && err.message);
-    return res.json({ ok: false, version: portalSyncVersion });
+    return res.status(500).json({ ok: false, error: 'Gagal memuat sinkronisasi portal.', version: portalSyncVersion });
   }
 });
 
@@ -1789,47 +2984,59 @@ app.post('/api/portal-sync', async (req, res) => {
     const auth = await authorizePortalMutation(req, { requireAdmin: false });
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const b = req.body && typeof req.body === 'object' ? req.body : {};
-    const authHdr = String(req.headers.authorization || '');
-    const bearer = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
-    const sb = getServiceRoleSupabase() || getServerSupabase(bearer);
+    const sb = getDbClient(req);
     const now = new Date().toISOString();
 
     if (b.tp && typeof b.tp === 'object') {
       const prev = readJsonData('portal-tp-shared.json', {});
-      const merged = { ...prev, ...b.tp, _updatedBy: auth.email, _updatedAt: now };
-      writeJsonData('portal-tp-shared.json', merged);
-      await statePersist('portal-tp-shared.json', merged, auth.email);
-      if (Array.isArray(b.tp.visitSchedules)) writeJsonData('visit-schedules.json', b.tp.visitSchedules.slice(0, 600));
-      if (Array.isArray(b.tp.documentValidations)) writeJsonData('document-validations.json', b.tp.documentValidations.slice(0, 300));
-      if (Array.isArray(b.tp.workspaceChats)) writeJsonData('workspace-chats.json', b.tp.workspaceChats.slice(-300));
-      if (Array.isArray(b.tp.userSignatures)) writeJsonData('user-signatures.json', b.tp.userSignatures.slice(0, 300));
+      // Never allow non-SUPER_ADMIN to overwrite appUsers snapshot
+      const incomingTp = { ...b.tp };
+      if (!auth.isSuperAdmin) delete incomingTp.appUsers;
+      const merged = { ...prev, ...incomingTp, _updatedBy: auth.email, _updatedAt: now };
       if (sb) {
-        await sb.from('portal_records').upsert({
+        const up = await sb.from('portal_records').upsert({
           id: 'shared_tp_snapshot',
           scope: 'tp_shared',
           pic_email: null,
           payload: merged,
+          updated_by: auth.email,
           updated_at: now,
         }, { onConflict: 'id' });
+        if (up.error) return sendDbError(res, up.error, 'Gagal menyimpan snapshot TP ke database.');
       }
+      writeJsonData('portal-tp-shared.json', merged);
+      await statePersist('portal-tp-shared.json', merged, auth.email);
     }
     if (b.ext && typeof b.ext === 'object') {
       const prevExt = readJsonData('portal-ext-shared.json', {});
-      const mergedExt = { ...prevExt, ...b.ext, _updatedBy: auth.email, _updatedAt: now };
-      writeJsonData('portal-ext-shared.json', mergedExt);
-      await statePersist('portal-ext-shared.json', mergedExt, auth.email);
+      const incomingExt = { ...b.ext };
+      if (!auth.isSuperAdmin) {
+        delete incomingExt.clientProfiles;
+        delete incomingExt.customClients;
+      }
+      if (!auth.isSuperAdmin && !auth.isSecretary) {
+        delete incomingExt.payments;
+        delete incomingExt.pay;
+        delete incomingExt.keu;
+        delete incomingExt.pph;
+      }
+      const mergedExt = { ...prevExt, ...incomingExt, _updatedBy: auth.email, _updatedAt: now };
       if (sb) {
-        await sb.from('portal_records').upsert({
+        const upExt = await sb.from('portal_records').upsert({
           id: 'shared_ext_snapshot',
           scope: 'ext_shared',
           pic_email: null,
           payload: mergedExt,
+          updated_by: auth.email,
           updated_at: now,
         }, { onConflict: 'id' });
+        if (upExt.error) return sendDbError(res, upExt.error, 'Gagal menyimpan snapshot EXT ke database.');
       }
+      writeJsonData('portal-ext-shared.json', mergedExt);
+      await statePersist('portal-ext-shared.json', mergedExt, auth.email);
     }
     broadcastSyncEvent('portal', { scope: b.scope || 'all', by: auth.email });
-    return res.json({ ok: true, version: portalSyncVersion });
+    return res.json({ ok: true, version: portalSyncVersion, updatedAt: now });
   } catch (err) {
     console.warn('[Portal Sync POST]', err && err.message);
     return res.status(500).json({ error: 'Gagal menyinkronkan workspace.' });
@@ -1909,17 +3116,18 @@ app.post('/api/fonnte/config', async (req, res) => {
       updatedAt: new Date().toISOString(),
       updatedBy: auth.email,
     };
-    writeJsonData('fonnte-config.json', fonnteNext);
-    await statePersist('fonnte-config.json', fonnteNext, auth.email);
-    const sb = getServiceRoleSupabase() || getServerSupabase();
+    const sb = getDbClient(req);
     if (sb) {
-      await sb.from('system_configs').upsert({
+      const up = await sb.from('system_configs').upsert({
         key: 'wa_payroll_template',
         value: waPayrollTemplate.slice(0, 2000),
         updated_by: auth.email,
         updated_at: new Date().toISOString(),
       });
+      if (up.error) return sendDbError(res, up.error, 'Gagal menyimpan template WhatsApp ke database.');
     }
+    writeJsonData('fonnte-config.json', fonnteNext);
+    await statePersist('fonnte-config.json', fonnteNext, auth.email);
     return res.json({
       ok: true,
       configured: Boolean(nextToken || process.env.FONNTE_TOKEN),
@@ -1948,7 +3156,7 @@ app.post('/api/fonnte/send', async (req, res) => {
 
 app.post('/api/fonnte/blast', async (req, res) => {
   try {
-    const auth = await authorizePortalMutation(req, { requireAdmin: false });
+    const auth = await authorizePortalMutation(req, { requireFinance: true });
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const b = req.body && typeof req.body === 'object' ? req.body : {};
     const rawList = Array.isArray(b.recipients) ? b.recipients : [];
@@ -2034,7 +3242,16 @@ app.post('/api/invoices', async (req, res) => {
   }
 });
 
-app.get('/api/invoices/:id/pdf', (req, res) => {
+async function hydrateDocumentSettingsCache() {
+  const sb = getServiceRoleSupabase() || getServerSupabase();
+  if (!sb) return;
+  try {
+    const r = await sb.from('document_settings').select('*').eq('id', 'default').maybeSingle();
+    if (!r.error && r.data) writeJsonData('document-settings.json', { ...DEFAULT_DOCUMENT_SETTINGS, ...r.data });
+  } catch { /* ignore */ }
+}
+
+app.get('/api/invoices/:id/pdf', async (req, res) => {
   try {
     const id = String(req.params.id || '').trim();
     if (!/^inv-[a-z0-9-]+$/i.test(id)) {
@@ -2043,6 +3260,7 @@ app.get('/api/invoices/:id/pdf', (req, res) => {
     const list = readJsonData('invoices.json', []);
     const inv = Array.isArray(list) ? list.find((x) => x && x.id === id) : null;
     if (!inv) return res.status(404).json({ error: 'Invoice tidak ditemukan.' });
+    await hydrateDocumentSettingsCache();
 
     const filename = safePdfFilename(`invoice-${inv.clientName}-${inv.invoiceNo}`, 'invoice-muda-group.pdf');
     const doc = new PDFDocument({
@@ -2490,8 +3708,9 @@ function drawPdfTable(doc, head, rows) {
   doc.y += 8;
 }
 
-app.post('/api/report-pdf', (req, res) => {
+app.post('/api/report-pdf', async (req, res) => {
   try {
+    await hydrateDocumentSettingsCache();
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const kind = body.kind === 'letter' ? 'letter' : 'report';
     const filename = safePdfFilename(body.filename, kind === 'letter' ? 'surat-resmi-muda-group.pdf' : 'laporan-kinerja-muda-group.pdf');

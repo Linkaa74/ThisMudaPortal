@@ -73,10 +73,11 @@ footer#footer {
   .sub-grid > .sub-card {
     grid-column: span 2;
   }
-  .sub-grid > .sub-card:nth-child(4) {
+  /* Balanced 3+2 layout only when exactly 5 items exist; 6+ flows cleanly in 3-col rows */
+  .sub-grid:has(> .sub-card:nth-child(5):last-child) > .sub-card:nth-child(4) {
     grid-column: 1 / span 3;
   }
-  .sub-grid > .sub-card:nth-child(5) {
+  .sub-grid:has(> .sub-card:nth-child(5):last-child) > .sub-card:nth-child(5) {
     grid-column: 4 / span 3;
   }
 }

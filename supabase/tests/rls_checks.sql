@@ -19,12 +19,22 @@ begin
 end $$;
 
 -- fixtures (as superuser, bypass RLS)
+insert into clients (id, name, status) values
+  ('ca', 'BrandA', 'ACTIVE'),
+  ('cb', 'BrandB', 'ACTIVE'),
+  ('cc', 'BrandC', 'ACTIVE') on conflict (id) do nothing;
 insert into app_users (email,name,role,portal_role_id,client_id,brand,active) values
   ('pic1@test.id','Pic','PIC','pic_konten','',null,true),
   ('clienta@test.id','CA','Client','klien','ca','BrandA',true),
-  ('clientb@test.id','CB','Client','klien','cb','BrandB',true) on conflict (email) do nothing;
+  ('clientb@test.id','CB','Client','klien','cb','BrandB',true),
+  ('clientmulti@test.id','CM','Client','klien','ca','BrandA',true) on conflict (email) do nothing;
+insert into user_clients (user_id, client_id)
+  select u.id, cid from app_users u, unnest(array['ca','cb']) as cid
+  where u.email = 'clientmulti@test.id' on conflict do nothing;
 insert into content_calendar (id,brand,date,title,pic_email) values
-  ('t-a','BrandA',current_date,'A','pic1@test.id'),('t-b','BrandB',current_date,'B','pic1@test.id');
+  ('t-a','BrandA',current_date,'A','pic1@test.id'),
+  ('t-b','BrandB',current_date,'B','pic1@test.id'),
+  ('t-c','BrandC',current_date,'C','pic1@test.id');
 insert into finance_records (id,title,amount) values ('t-f','Fin',1);
 insert into server_state (key,value) values ('t-secret','{"token":"x"}');
 
@@ -37,10 +47,45 @@ select pg_temp.ok('Secretary can read finance_records', pg_temp.cnt('authenticat
 select pg_temp.ok('Director can read finance_records', pg_temp.cnt('authenticated','ariqoh@direktur.id','select 1 from finance_records') >= 1);
 select pg_temp.ok('Client A sees own brand calendar', pg_temp.cnt('authenticated','clienta@test.id',$$select 1 from content_calendar where id='t-a'$$) = 1);
 select pg_temp.ok('Client A cannot see Client B calendar', pg_temp.cnt('authenticated','clienta@test.id',$$select 1 from content_calendar where id='t-b'$$) = 0);
+select pg_temp.ok('Multi-client user sees both BrandA and BrandB', pg_temp.cnt('authenticated','clientmulti@test.id',$$select 1 from content_calendar where id in ('t-a','t-b')$$) = 2);
+select pg_temp.ok('Multi-client user cannot see unassigned BrandC', pg_temp.cnt('authenticated','clientmulti@test.id',$$select 1 from content_calendar where id='t-c'$$) = 0);
+select pg_temp.ok('Unregistered authenticated user cannot read content_calendar', pg_temp.cnt('authenticated','stranger@evil.id','select 1 from content_calendar') = 0);
+select pg_temp.ok('Unregistered authenticated user cannot read clients', pg_temp.cnt('authenticated','stranger@evil.id','select 1 from clients') = 0);
+select pg_temp.ok('Unregistered authenticated user cannot read app_users', pg_temp.cnt('authenticated','stranger@evil.id','select 1 from app_users') = 0);
 select pg_temp.ok('Client cannot read finance_records', pg_temp.cnt('authenticated','clienta@test.id','select 1 from finance_records') = 0);
 select pg_temp.ok('authenticated cannot read server_state', pg_temp.cnt('authenticated','ariqoh@direktur.id','select 1 from server_state') <= 0);
 select pg_temp.ok('anon cannot read server_state', pg_temp.cnt('anon',null,'select 1 from server_state') <= 0);
 select pg_temp.ok('service_role reads server_state', pg_temp.cnt('service_role',null,'select 1 from server_state') >= 1);
+
+-- privilege escalation & last SUPER_ADMIN protection checks
+do $$
+declare escalated boolean := false;
+begin
+  perform set_config('request.jwt.claims','{"role":"authenticated","email":"pic1@test.id"}',true);
+  set local role authenticated;
+  begin
+    update app_users set role = 'SUPER_ADMIN' where email = 'pic1@test.id';
+    escalated := true;
+  exception when others then
+    escalated := false;
+  end;
+  reset role;
+  if escalated then raise exception 'RLS CHECK FAILED: PIC escalated own role to SUPER_ADMIN'; end if;
+  raise notice 'ok  - PIC cannot escalate own role to SUPER_ADMIN';
+end $$;
+
+do $$
+declare deleted_last boolean := false;
+begin
+  begin
+    delete from app_users where role = 'SUPER_ADMIN';
+    deleted_last := true;
+  exception when others then
+    deleted_last := false;
+  end;
+  if deleted_last then raise exception 'CHECK FAILED: deleted last SUPER_ADMIN'; end if;
+  raise notice 'ok  - last SUPER_ADMIN cannot be deleted';
+end $$;
 
 -- anon can submit the public contact form
 do $$ begin

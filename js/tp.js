@@ -54,7 +54,7 @@ const TP_COLS = {
 const TP_ROLE_TINT = { direktur: 'navy', manajer: 'navy', pic_konten: 'ocean', pic_live: 'ocean', talent_video: 'ocean', pic_desain: 'ocean', pic_kol: 'ocean', pic_mc: 'ocean', admin_handling: 'ocean', klien: 'amber' }
 
 const TP_UI = {
-  tab: 'ringkasan', period: 'ALL', brand: 'ALL', platform: 'ALL', product: 'ALL', logRole: 'ALL', fmt: 'Video',
+  tab: 'ringkasan', period: 'ALL', brand: 'ALL', brands: [], platform: 'ALL', product: 'ALL', logRole: 'ALL', fmt: 'Video',
   size: localStorage.getItem('tp_size') === 'lg' ? 'lg' : 'md',
   attach: null, evidence: null, incStep: 1, confirm: null, lastFocus: null, imp: null,
   calMonth: new Date().toISOString().slice(0, 7), calPic: 'ALL', calType: 'ALL',
@@ -65,25 +65,51 @@ const TP_HIST = {}
 let TP_SESS = (() => { try { const s = JSON.parse(localStorage.getItem(TP_SESSION_KEY) || 'null'); return s && s.id ? s : null } catch (e) { return null } })()
 
 /* ---------- Peran & hak akses ---------- */
-const tpCan = (cap) => !!TP_SESS && Array.isArray(TP_CAPS[cap]) && TP_CAPS[cap].includes(TP_SESS.id)
+const tpCan = (cap) => !!TP_SESS && (tpIsSuperAdmin() || (Array.isArray(TP_CAPS[cap]) && TP_CAPS[cap].includes(TP_SESS.id)))
 const tpIsKlien = () => !!TP_SESS && TP_SESS.id === 'klien'
 const tpCurrentEmail = () => (TP_SESS ? String(TP_SESS.email || TP_SESS.pic_email || '').toLowerCase() : '')
 const tpIsSuperAdmin = () => (window.PortalSchema ? window.PortalSchema.isSuperAdmin(TP_SESS) : (!!TP_SESS && TP_SESS.id === 'direktur'))
 const tpJob = () => (TP_SESS && TP_SESS.id !== 'klien' ? PIC_JOBS.find((j) => j.id === TP_SESS.id) : null)
 const tpJobLabel = () => (tpIsKlien() ? 'Klien (Brand Owner)' : tpJob() ? tpJob().label : '')
 const tpHist = () => (TP_HIST[TP_SESS.id] ||= { undo: [], redo: [] })
-const tpScope = () => (tpIsKlien() ? (TP_SESS.brand || '__none__') : TP_UI.brand)
+const tpAssignedBrands = () => (window.PortalSchema && typeof window.PortalSchema.getUserAssignedBrands === 'function' ? window.PortalSchema.getUserAssignedBrands(TP_SESS) : (TP_SESS && TP_SESS.brand ? [tpNormClientName(TP_SESS.brand)] : []))
+const tpScope = () => {
+  if (tpIsKlien()) {
+    const ab = tpAssignedBrands()
+    if (TP_UI.brands && TP_UI.brands.length === 1) return TP_UI.brands[0]
+    if (TP_UI.brand && TP_UI.brand !== 'ALL' && ab.some((b) => b.toLowerCase() === String(TP_UI.brand).toLowerCase())) return TP_UI.brand
+    return ab.length === 1 ? ab[0] : (ab.length > 1 ? 'ALL' : '__none__')
+  }
+  if (Array.isArray(TP_UI.brands) && TP_UI.brands.length === 1) return TP_UI.brands[0]
+  return TP_UI.brand
+}
 const tpBrandOk = (it) => {
   if (!it) return false
+  const iBrand = tpNormClientName(it.brand || '')
   if (tpIsKlien()) {
-    const sBrand = tpNormClientName(TP_SESS.brand || '')
-    const iBrand = tpNormClientName(it.brand || '')
-    if (!sBrand || !iBrand || sBrand !== iBrand) return false
-    if (TP_SESS.client_id && it.client_id && String(TP_SESS.client_id) !== String(it.client_id)) return false
+    const allowed = window.PortalSchema && typeof window.PortalSchema.canSessionAccessBrand === 'function'
+      ? window.PortalSchema.canSessionAccessBrand(TP_SESS, iBrand, it.client_id)
+      : (tpAssignedBrands().some((b) => b.toLowerCase() === iBrand.toLowerCase()))
+    if (!allowed) return false
+    if (Array.isArray(TP_UI.brands) && TP_UI.brands.length > 0) {
+      return TP_UI.brands.some((b) => tpNormClientName(b).toLowerCase() === iBrand.toLowerCase())
+    }
+    if (TP_UI.brand && TP_UI.brand !== 'ALL') {
+      return tpNormClientName(TP_UI.brand).toLowerCase() === iBrand.toLowerCase()
+    }
     return true
   }
-  const s = tpScope()
-  return s === 'ALL' || tpNormClientName(it.brand) === tpNormClientName(s)
+  if (!tpIsSuperAdmin() && tpAssignedBrands().length > 0) {
+    const staffAllowed = window.PortalSchema && typeof window.PortalSchema.canSessionAccessBrand === 'function'
+      ? window.PortalSchema.canSessionAccessBrand(TP_SESS, iBrand, it.client_id)
+      : true
+    if (!staffAllowed) return false
+  }
+  if (Array.isArray(TP_UI.brands) && TP_UI.brands.length > 0) {
+    return TP_UI.brands.some((b) => tpNormClientName(b).toLowerCase() === iBrand.toLowerCase())
+  }
+  const s = TP_UI.brand
+  return s === 'ALL' || tpNormClientName(iBrand).toLowerCase() === tpNormClientName(s).toLowerCase()
 }
 /* Penglihatan per jabatan: SUPER_ADMIN lihat semua, klien lihat brand/client_id sendiri, PIC strictly filtered by pic_email/owner */
 const tpMayView = (it) => {
@@ -157,10 +183,20 @@ const tpSumBy = (rows, k) => rows.reduce((a, r) => a + Number(r[k] || 0), 0)
 const tpFmtChange = (v, d = 1) => Math.abs(v).toFixed(v >= 100 || v <= -100 ? 0 : d).replace('.', ',')
 const tpEr = (rows) => { const v = tpSumBy(rows, 'views'); return v ? ((tpSumBy(rows, 'likes') + tpSumBy(rows, 'comments') + tpSumBy(rows, 'shares')) / v) * 100 : null }
 
-/* ---------- Periode ---------- */
+/* ---------- Periode (di-memoize agar tidak O(N*M log M) di dalam filter) ---------- */
+let _tpRefCacheKey = ''
+let _tpRefCacheVal = '2026-11-30'
 function tpRef() {
-  const ds = [...TP.liveSessions.filter((s) => s.status !== 'scheduled').map((s) => s.date), ...TP.postMetrics.map((p) => p.date), ...TP.kolCampaigns.map((k) => k.postDate)].filter(Boolean).sort()
-  return ds[ds.length - 1] || '2026-11-30'
+  const l = TP.liveSessions || [], p = TP.postMetrics || [], k = TP.kolCampaigns || []
+  const key = `${l.length}:${p.length}:${k.length}:${l[l.length - 1]?.date || ''}:${p[p.length - 1]?.date || ''}:${k[k.length - 1]?.postDate || ''}`
+  if (key === _tpRefCacheKey) return _tpRefCacheVal
+  let maxD = ''
+  for (let i = 0; i < l.length; i++) if (l[i] && l[i].status !== 'scheduled' && l[i].date && l[i].date > maxD) maxD = l[i].date
+  for (let i = 0; i < p.length; i++) if (p[i] && p[i].date && p[i].date > maxD) maxD = p[i].date
+  for (let i = 0; i < k.length; i++) if (k[i] && k[i].postDate && k[i].postDate > maxD) maxD = k[i].postDate
+  _tpRefCacheKey = key
+  _tpRefCacheVal = maxD || '2026-11-30'
+  return _tpRefCacheVal
 }
 function tpWin(which) {
   const m = TP_UI.period === '3M' ? 3 : TP_UI.period === '6M' ? 6 : 0
@@ -380,21 +416,32 @@ async function tpSaveForm(form) {
     })
   }
 
+  if (col === 'scheduledPosts' && savedId && window.SBDB && typeof window.SBDB.saveCalendarItem === 'function') {
+    const savedRec = tpFind('scheduledPosts', savedId)
+    if (savedRec) {
+      window.SBDB.saveCalendarItem(savedRec).then((r) => {
+        if (r && r.ok === false && r.error) toast('Peringatan sinkronisasi jadwal: ' + r.error)
+      }).catch(() => {})
+    }
+  }
   tpSave(); tpCloseOverlay(true); tpRefresh(); toast('Perubahan tersimpan.')
 }
 function tpAskDelete(col, id) {
   const item = tpFind(col, id)
   if (!item || item.isLocked || !tpCan(TP_EDIT_CAP[col])) return
   if (tpIsPicSubmissionLocked()) return toast(tpPlannerWindowState().reason || 'Pengisian sedang dikunci oleh batas waktu.')
-  tpConfirm('Hapus data ini?', 'Data akan disembunyikan dari daftar. Anda masih bisa memulihkannya dengan tombol Batalkan.', 'Ya, sembunyikan', () => {
+  tpConfirm('Hapus data ini?', 'Data akan dihapus dari daftar dan disinkronkan ke database Supabase.', 'Ya, hapus', async () => {
     const before = tpClone(item)
-    item.isDeleted = true
-    if (col === 'scheduledPosts' && window.SBDB && typeof window.SBDB.deleteRemoteRecord === 'function') {
-      window.SBDB.deleteRemoteRecord('content_calendar', 'id', item.id).catch(() => {})
+    if (col === 'scheduledPosts' && window.SBDB && typeof window.SBDB.deleteCalendarItem === 'function') {
+      const res = await window.SBDB.deleteCalendarItem(item.id)
+      if (res && res.ok === false && res.status && res.status !== 0) {
+        return toast('Gagal menghapus jadwal di server: ' + (res.error || 'Terjadi kesalahan'))
+      }
     }
+    item.isDeleted = true
     tpRecord(col, before, item, 'Hapus ' + TP_LABEL[col])
-    tpLog('PIC', 'HAPUS (SEMENTARA)', 'Menyembunyikan ' + TP_LABEL[col] + ' (' + tpJobTag() + ').')
-    tpSave(); tpRefresh(); toast('Data disembunyikan. Tekan Batalkan untuk memulihkan.')
+    tpLog('PIC', 'HAPUS', 'Menghapus ' + TP_LABEL[col] + ' (' + tpJobTag() + ').')
+    tpSave(); tpRefresh(); toast('Data berhasil dihapus.')
   }, 'bad')
 }
 function tpAskApprove(col, id) {
@@ -1953,16 +2000,57 @@ function tpFunnelHtml() {
     <p class="tp-plain"><strong>Dalam bahasa sederhana:</strong> dari setiap 100 penonton, sekitar ${pct(a.clicks)} orang membuka produk, ${pct(a.cart)} memasukkan keranjang, dan ${pct(a.orders)} orang membeli.</p>`
 }
 
+/* ---------- Reusable Multi-Client Picker Component ---------- */
+function tpRenderMultiClientPicker({ id = 'mc-picker', name = 'brands', clients = [], selected = [], placeholder = 'Pilih satu atau lebih klien...', filterMode = false } = {}) {
+  const selList = [...new Set((selected || []).map((x) => tpNormClientName(x)).filter(Boolean))]
+  const selLower = new Set(selList.map((x) => x.toLowerCase()))
+  const allClients = [...new Set([...(clients || []), ...selList].map((x) => tpNormClientName(x)).filter(Boolean))]
+  const chipsHtml = selList.length
+    ? selList.map((b) => `<span class="tp-mc-chip" data-mc-val="${esc(b)}"><span>${esc(b)}</span><button type="button" class="tp-mc-chip-x" data-mc-remove="${esc(b)}" aria-label="Hapus ${esc(b)}">×</button></span>`).join('')
+    : `<span class="tp-mc-placeholder">${esc(placeholder)}</span>`
+  const optionsHtml = allClients.length
+    ? allClients.map((b) => {
+      const checked = selLower.has(b.toLowerCase())
+      return `<label class="tp-mc-opt" data-mc-label="${esc(b.toLowerCase())}">
+        <input type="checkbox" name="${esc(name)}" value="${esc(b)}" ${checked ? 'checked' : ''} data-mc-chk="${esc(id)}">
+        <span>${esc(b)}</span>
+      </label>`
+    }).join('')
+    : `<p class="tp-hint" style="margin:.4rem;font-size:.82rem">Belum ada klien terdaftar.</p>`
+  return `<div class="tp-mc-picker${filterMode ? ' tp-mc-picker--filter' : ''}" data-mc-picker="${esc(id)}" data-mc-filter-mode="${filterMode ? '1' : '0'}">
+    <div class="tp-mc-box" data-mc-toggle="${esc(id)}" role="button" tabindex="0" aria-expanded="false">
+      <div class="tp-mc-chips">${chipsHtml}</div>
+      <span class="tp-mc-caret" aria-hidden="true">▾</span>
+    </div>
+    <div class="tp-mc-menu" hidden>
+      <div class="tp-mc-head">
+        <input type="search" class="tp-mc-search" placeholder="Cari klien..." data-mc-search="${esc(id)}" autocomplete="off">
+        <div class="tp-mc-head-btns">
+          <button type="button" class="tp-mc-mini" data-mc-all="${esc(id)}">Semua</button>
+          <button type="button" class="tp-mc-mini" data-mc-clear="${esc(id)}">Reset</button>
+        </div>
+      </div>
+      <div class="tp-mc-list">${optionsHtml}</div>
+    </div>
+  </div>`
+}
+window.tpRenderMultiClientPicker = tpRenderMultiClientPicker
+
 /* ---------- Filter global & kerangka ---------- */
 function tpGlobalFilters() {
-  const clients = typeof tpClientNames === 'function' ? tpClientNames() : TP_BRANDS
-  const brandSel = tpIsKlien()
-    ? `<p class="tp-scope"><strong>Klien Anda:</strong> ${esc(TP_SESS.brand)}</p>`
-    : `<label>Klien
-        <select id="tp-f-brand" data-tp-filter="brand">
-          <option value="ALL" ${TP_UI.brand === 'ALL' ? 'selected' : ''}>Semua klien</option>
-          ${clients.map((b) => `<option value="${esc(b)}" ${TP_UI.brand === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}
-        </select></label>`
+  const allClients = typeof tpClientNames === 'function' ? tpClientNames() : TP_BRANDS
+  const assigned = tpAssignedBrands()
+  const visibleClients = tpIsKlien()
+    ? assigned
+    : (!tpIsSuperAdmin() && assigned.length ? assigned : allClients)
+  const selectedMulti = Array.isArray(TP_UI.brands) && TP_UI.brands.length
+    ? TP_UI.brands
+    : (TP_UI.brand && TP_UI.brand !== 'ALL' ? [TP_UI.brand] : [])
+  const brandSel = tpIsKlien() && visibleClients.length <= 1
+    ? `<p class="tp-scope"><strong>Klien Anda:</strong> ${esc(visibleClients[0] || TP_SESS.brand || '-')}</p>`
+    : `<div class="tp-filter-mc"><span class="tp-filter-mc-lbl">Klien (${selectedMulti.length ? selectedMulti.length + ' dipilih' : 'Semua'})</span>
+        ${tpRenderMultiClientPicker({ id: 'global-brand', name: 'global_brands', clients: visibleClients, selected: selectedMulti, placeholder: 'Semua klien (Multi-pilih)', filterMode: true })}
+      </div>`
   return `<div class="tp-filters" role="group" aria-label="Filter data">
     <label>Periode
       <select id="tp-f-period" data-tp-filter="period">
@@ -1973,7 +2061,7 @@ function tpGlobalFilters() {
 }
 function tpDashboard() {
   tpCloseOverlay(true)
-  if (tpIsKlien() && !TP_SESS.brand) return tpNoBrandNotice()
+  if (tpIsKlien() && !tpAssignedBrands().length && !TP_SESS.brand) return tpNoBrandNotice()
   return `<div class="tp" id="tp-root" ${tpPrefAttrs()}>${tpShell()}</div>`
 }
 function tpNoBrandNotice() {
@@ -2043,11 +2131,18 @@ function tpCalItems(monthIso, picFilter = 'ALL', typeFilter = 'ALL', opts = {}) 
     : (rawStatus === 'GREEN' || rawStatus === 'YELLOW' || rawStatus === 'RED' ? rawStatus : 'YELLOW'))
   const normBr = (b) => (typeof tpNormClientName === 'function' ? tpNormClientName(b) : String(b || '').trim())
   if (clientOnly) {
-    if (!scope || scope === 'ALL' || scope === '__none__') return []
-    const normScope = normBr(scope)
+    const allowedBrands = opts.brand && opts.brand !== 'ALL'
+      ? [normBr(opts.brand)]
+      : (tpIsKlien() ? tpAssignedBrands() : (scope && scope !== 'ALL' && scope !== '__none__' ? [normBr(scope)] : []))
+    if (!allowedBrands.length) return []
+    const activeFilterBrands = Array.isArray(TP_UI.brands) && TP_UI.brands.length
+      ? TP_UI.brands.map((b) => normBr(b).toLowerCase())
+      : null
     const okClientBrand = (x) => {
-      if (!x || normBr(x.brand) !== normScope) return false
-      if (TP_SESS && TP_SESS.id === 'klien' && TP_SESS.client_id && x.client_id && String(TP_SESS.client_id) !== String(x.client_id)) return false
+      if (!x) return false
+      const nb = normBr(x.brand).toLowerCase()
+      if (!allowedBrands.some((b) => b.toLowerCase() === nb)) return false
+      if (activeFilterBrands && !activeFilterBrands.includes(nb)) return false
       return true
     }
     const schedList = (TP.scheduledPosts || [])
@@ -3326,9 +3421,9 @@ async function tpDeleteSubsidiary(subId) {
 }
 
 function tpOpenAdminUserModal(emailId) {
-  if (!tpIsSuperAdmin()) return toast('Hanya Direktur Utama yang dapat mengelola akun & akses tim.')
+  if (!tpIsSuperAdmin()) return toast('Hanya Super Admin (Direktur Utama) yang dapat mengelola akun & akses tim.')
   TP.appUsers = Array.isArray(TP.appUsers) ? TP.appUsers : (typeof tpDefaultAppUsers === 'function' ? tpDefaultAppUsers() : [])
-  const u = emailId ? TP.appUsers.find((x) => x.email.toLowerCase() === String(emailId).toLowerCase()) : null
+  const u = emailId ? TP.appUsers.find((x) => String(x.email || '').toLowerCase() === String(emailId).toLowerCase()) : null
   const roleJobs = (typeof PIC_JOBS !== 'undefined' ? PIC_JOBS : []).map((j) => `<option value="${esc(j.id)}" ${(u && u.portal_role_id === j.id) ? 'selected' : ''}>${esc(j.label)}</option>`).join('')
   const subMenuChoices = ['ringkasan', 'konten', 'video', 'live', 'kol', 'aset', 'kalender', 'visit', 'pantau', 'infoclient', 'dataklien', 'karyawan', 'bayar', 'pph', 'surat', 'chat', 'validasi', 'uploads', 'pengaturan']
   const curSubs = (u && Array.isArray(u.allowed_submenus)) ? u.allowed_submenus : []
@@ -3336,40 +3431,54 @@ function tpOpenAdminUserModal(emailId) {
   const posInputVal = (u && window.PortalSchema && typeof window.PortalSchema.positionLabelOf === 'function')
     ? window.PortalSchema.positionLabelOf(u)
     : (u ? (u.position_title || '') : '')
+  const allClients = typeof tpClientNames === 'function' ? tpClientNames() : TP_BRANDS
+  const curSelectedBrands = u
+    ? [...new Set([...(Array.isArray(u.brands) ? u.brands : []), ...(u.brand ? [u.brand] : [])].map((b) => tpNormClientName(b)).filter(Boolean))]
+    : []
   tpOpen(`
-    <h2 id="tp-ov-title">${u ? 'Ubah Akses User' : 'Tambah Whitelist User'}</h2>
-    <p class="tp-hint" style="margin-bottom:.8rem">Daftarkan email karyawan atau klien ke sistem portal dan atur posisi serta sub-menu opsional.</p>
-    <form class="tp-form" data-tp-form="admin-user" data-orig-email="${esc(u ? u.email : '')}">
-      <div class="tp-field"><label for="au-email">Email Login Portal <span class="tp-req">(wajib)</span></label>
-        <input id="au-email" name="email" type="email" required value="${esc(u ? u.email : '')}" placeholder="nama@perusahaan.id"></div>
+    <h2 id="tp-ov-title">${u ? 'Ubah Akun Admin / User' : 'Tambah Akun Admin / User Baru'}</h2>
+    <p class="tp-hint" style="margin-bottom:.8rem">Akun dibuat &amp; disinkronkan langsung ke Supabase Authentication dan database <code>app_users</code> + <code>user_clients</code> tanpa memutus sesi Super Admin.</p>
+    <form class="tp-form" data-tp-form="admin-user" data-orig-email="${esc(u ? u.email : '')}" data-user-id="${esc(u && u.id ? u.id : '')}">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:.75rem">
+        <div class="tp-field"><label for="au-email">Email Login Portal <span class="tp-req">(wajib)</span></label>
+          <input id="au-email" name="email" type="email" required value="${esc(u ? u.email : '')}" placeholder="nama@perusahaan.id" autocomplete="off"></div>
+        <div class="tp-field"><label for="au-password">${u ? 'Password Baru (opsional)' : 'Password Login <span class="tp-req">(wajib, min. 8 karakter)</span>'}</label>
+          <div class="tp-pw-wrap">
+            <input id="au-password" name="password" type="password" ${u ? '' : 'required'} minlength="8" autocomplete="new-password" placeholder="${u ? 'Kosongkan jika tidak mengubah password' : 'Minimal 8 karakter'}">
+            <button type="button" class="tp-pw-eye" data-tp-pw-toggle="au-password" aria-label="Tampilkan password">${ic('Eye', 16)}</button>
+          </div>
+        </div>
+      </div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:.75rem">
         <div class="tp-field"><label for="au-name">Nama Lengkap <span class="tp-req">(wajib)</span></label>
-          <input id="au-name" name="name" required value="${esc(u ? u.name : '')}" placeholder="Nama karyawan / PIC"></div>
+          <input id="au-name" name="name" required value="${esc(u ? (u.full_name || u.name) : '')}" placeholder="Nama karyawan / klien"></div>
         <div class="tp-field"><label for="au-wa">Nomor WhatsApp</label>
           <input id="au-wa" name="wa_number" value="${esc(u ? (u.wa_number || '') : '')}" placeholder="62812..."></div>
-        <div class="tp-field"><label for="au-role">Posisi Utama</label>
+        <div class="tp-field"><label for="au-role">Role &amp; Posisi Utama</label>
           <select id="au-role" name="role">
-            <option value="PIC" ${(!u || roleUpper === 'PIC') ? 'selected' : ''}>Tim PIC (Umum)</option>
+            <option value="SUPER_ADMIN" ${(roleUpper === 'SUPER_ADMIN') ? 'selected' : ''}>Super Admin (Direktur Utama)</option>
             <option value="SEKRETARIS" ${(roleUpper === 'SEKRETARIS') ? 'selected' : ''}>Sekretaris (Keuangan &amp; Surat)</option>
             <option value="MANAJER_OPERASIONAL" ${(roleUpper === 'MANAJER_OPERASIONAL') ? 'selected' : ''}>Manajer Operasional</option>
-            <option value="CONTENT_CREATOR" ${(roleUpper === 'CONTENT_CREATOR') ? 'selected' : ''}>PIC Konten</option>
-            <option value="GRAPHIC_DESIGN" ${(roleUpper === 'GRAPHIC_DESIGN') ? 'selected' : ''}>Graphic Desain</option>
+            <option value="CONTENT_CREATOR" ${(roleUpper === 'CONTENT_CREATOR') ? 'selected' : ''}>Content Creator / Talent Video</option>
+            <option value="GRAPHIC_DESIGN" ${(roleUpper === 'GRAPHIC_DESIGN') ? 'selected' : ''}>Graphic Design</option>
             <option value="LIVE" ${(roleUpper === 'LIVE') ? 'selected' : ''}>PIC Live</option>
             <option value="KOL" ${(roleUpper === 'KOL') ? 'selected' : ''}>PIC KOL</option>
             <option value="ADMIN_HANDLING" ${(roleUpper === 'ADMIN_HANDLING') ? 'selected' : ''}>Admin Handling</option>
             <option value="MARCOM" ${(roleUpper === 'MARCOM') ? 'selected' : ''}>Marketing Communication</option>
-            <option value="Client" ${(u && String(u.role) === 'Client') ? 'selected' : ''}>Klien (Pemilik Klien)</option>
-            <option value="SUPER_ADMIN" ${(roleUpper === 'SUPER_ADMIN') ? 'selected' : ''}>Direktur Utama</option>
+            <option value="PIC" ${(!u || roleUpper === 'PIC') ? 'selected' : ''}>Tim PIC (Umum)</option>
+            <option value="Client" ${(u && String(u.role) === 'Client') ? 'selected' : ''}>User / Klien (Brand Owner)</option>
           </select></div>
       </div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:.75rem">
-        <div class="tp-field"><label for="au-portal-role">Jabatan Portal (jika Tim PIC)</label>
-          <select id="au-portal-role" name="portal_role_id"><option value="klien">Klien (Pemilik Klien)</option>${roleJobs}</select></div>
-        <div class="tp-field"><label for="au-brand">Klien (jika Akun Klien)</label>
-          <select id="au-brand" name="brand"><option value="">Tidak terikat klien</option>${(typeof tpClientNames === 'function' ? tpClientNames() : TP_BRANDS).map((b) => `<option value="${esc(b)}" ${(u && u.brand === b) ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></div>
+        <div class="tp-field"><label for="au-portal-role">Jabatan Portal</label>
+          <select id="au-portal-role" name="portal_role_id"><option value="klien" ${(u && u.portal_role_id === 'klien') ? 'selected' : ''}>Klien (Pemilik Klien)</option>${roleJobs}</select></div>
+        <div class="tp-field"><label for="au-pos">Keterangan Posisi</label>
+          <input id="au-pos" name="position_title" value="${esc(posInputVal)}" placeholder="Contoh: Graphic Design / Klien Multi-Brand"></div>
       </div>
-      <div class="tp-field"><label for="au-pos">Keterangan Posisi</label>
-        <input id="au-pos" name="position_title" value="${esc(posInputVal)}" placeholder="Contoh: Graphic Desain / Pemilik Klien"></div>
+      <div class="tp-field">
+        <label>Klien yang Terhubung <span class="tp-hint" style="font-weight:500">(Multiple Client Selection — bisa memilih banyak klien)</span></label>
+        ${tpRenderMultiClientPicker({ id: 'admin-user-clients', name: 'brands', clients: allClients, selected: curSelectedBrands, placeholder: 'Pilih satu atau lebih klien (kosongkan = akses semua klien untuk tim internal)' })}
+      </div>
       <div class="tp-field"><label>Sub-menu Opsional yang Diizinkan (kosongkan = bawaan jabatan)</label>
         <div class="tp-submenu-grid">
           ${subMenuChoices.map((sm) => `<label class="tp-submenu-opt"><input type="checkbox" class="tp-submenu-chk" name="allowed_submenus" value="${esc(sm)}" ${curSubs.includes(sm) ? 'checked' : ''}><span>${esc((typeof TP_TITLES !== 'undefined' && TP_TITLES[sm]) || sm)}</span></label>`).join('')}
@@ -3378,24 +3487,53 @@ function tpOpenAdminUserModal(emailId) {
       <label class="tp-check"><input type="checkbox" name="active" ${(!u || u.active !== false) ? 'checked' : ''}><span>Akun aktif dan diizinkan masuk portal</span></label>
       <div class="tp-form-actions">
         <button type="button" class="tp-btn tp-btn--ghost" data-tp-act="close">Batal</button>
-        <button type="submit" class="tp-btn tp-btn--primary">${ic('Check', 18)} Simpan User</button>
+        <button type="submit" class="tp-btn tp-btn--primary" data-tp-submit>${ic('Check', 18)} ${u ? 'Simpan Perubahan' : 'Buat Akun'}</button>
       </div>
     </form>`)
+  const roleSel = document.getElementById('au-role')
+  const portalSel = document.getElementById('au-portal-role')
+  if (roleSel && portalSel) {
+    const syncRoleMap = { SUPER_ADMIN: 'direktur', SEKRETARIS: 'sekretaris', MANAJER_OPERASIONAL: 'manajer', CONTENT_CREATOR: 'pic_konten', GRAPHIC_DESIGN: 'pic_desain', LIVE: 'pic_live', KOL: 'pic_kol', ADMIN_HANDLING: 'admin_handling', MARCOM: 'pic_mc', Client: 'klien' }
+    roleSel.addEventListener('change', () => {
+      const mapped = syncRoleMap[roleSel.value]
+      if (mapped && !(roleSel.value === 'CONTENT_CREATOR' && portalSel.value === 'talent_video')) {
+        portalSel.value = mapped
+      }
+    })
+  }
 }
 
-function tpSaveAdminUser(form) {
-  if (!tpIsSuperAdmin()) return toast('Akses ditolak.')
+async function tpSaveAdminUser(form) {
+  if (!tpIsSuperAdmin()) return toast('Akses ditolak. Hanya Super Admin yang diizinkan.')
+  if (form.dataset.submitting === '1') return
   const orig = String(form.dataset.origEmail || '').toLowerCase()
+  const origId = String(form.dataset.userId || '').trim()
+  const isEdit = Boolean(orig || origId)
   const email = String(form.elements.email.value || '').trim().toLowerCase()
   const name = String(form.elements.name.value || '').trim()
+  const password = String((form.elements.password && form.elements.password.value) || '')
   const waRaw = String((form.elements.wa_number && form.elements.wa_number.value) || '').trim()
   const wa_number = window.PortalSchema && typeof window.PortalSchema.normalizeWaNumber === 'function' ? (window.PortalSchema.normalizeWaNumber(waRaw) || waRaw) : waRaw
   const role = String(form.elements.role.value || 'PIC')
-  const roleToPortal = { SUPER_ADMIN: 'direktur', SEKRETARIS: 'sekretaris', MANAJER_OPERASIONAL: 'manajer', CONTENT_CREATOR: 'pic_konten', GRAPHIC_DESIGN: 'pic_desain', LIVE: 'pic_live', KOL: 'pic_kol', ADMIN_HANDLING: 'admin_handling', MARCOM: 'pic_mc', Client: 'klien' }
-  const portal_role_id = roleToPortal[role] || String(form.elements.portal_role_id.value || 'pic_konten')
-  const brand = role === 'Client' ? (String(form.elements.brand.value || '').trim() || '') : null
-  if (role === 'Client' && !brand) return toast('Pilih nama klien untuk akun Client.')
-  const client_id = brand ? String(brand).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') : ''
+  const roleToPortal = { SUPER_ADMIN: 'direktur', SEKRETARIS: 'sekretaris', MANAJER_OPERASIONAL: 'manajer', GRAPHIC_DESIGN: 'pic_desain', LIVE: 'pic_live', KOL: 'pic_kol', ADMIN_HANDLING: 'admin_handling', MARCOM: 'pic_mc', Client: 'klien' }
+  const pickedPortal = String((form.elements.portal_role_id && form.elements.portal_role_id.value) || 'pic_konten')
+  const portal_role_id = role === 'CONTENT_CREATOR'
+    ? (pickedPortal === 'talent_video' ? 'talent_video' : 'pic_konten')
+    : (roleToPortal[role] || pickedPortal)
+
+  const selectedBrands = [...form.querySelectorAll('input[name="brands"]:checked')].map((c) => tpNormClientName(c.value)).filter(Boolean)
+  const clientProfiles = (typeof EXT !== 'undefined' && EXT && EXT.clientProfiles) || {}
+  const selectedClientIds = selectedBrands.map((bName) => {
+    const prof = clientProfiles[bName] || Object.values(clientProfiles).find((p) => p && String(p.name || '').toLowerCase() === bName.toLowerCase())
+    return (prof && prof.id) ? String(prof.id) : bName.toLowerCase().replace(/[^a-z0-9]+/g, '')
+  })
+  if (role === 'Client' && !selectedBrands.length) {
+    return toast('Pilih minimal 1 klien untuk akun User / Klien.')
+  }
+  if (!email || !name) return toast('Email dan nama lengkap wajib diisi.')
+  if (!isEdit && password.length < 8) return toast('Password minimal 8 karakter wajib diisi untuk akun baru.')
+  if (isEdit && password && password.length < 8) return toast('Password baru minimal 8 karakter.')
+
   const position_title = String(form.elements.position_title.value || '').trim()
     || (window.PortalSchema && typeof window.PortalSchema.positionLabelFromRole === 'function' ? window.PortalSchema.positionLabelFromRole(role) : role)
   const restrictedMenus = (window.PortalSchema && window.PortalSchema.RESTRICTED_DIRECTOR_ONLY_MENUS) || ['pph', 'karyawan', 'surat', 'template', 'admin', 'bayar', 'dataklien']
@@ -3404,42 +3542,108 @@ function tpSaveAdminUser(form) {
     .map((c) => c.value)
     .filter((id) => role === 'SUPER_ADMIN' || (allowFinance ? ['bayar', 'karyawan', 'pph', 'surat', 'chat', 'pengaturan'].includes(id) : !restrictedMenus.includes(id)))
   const active = !!form.elements.active.checked
-  if (!email || !name) return toast('Email dan nama lengkap wajib diisi.')
-  TP.appUsers = Array.isArray(TP.appUsers) ? TP.appUsers : []
-  const ex = TP.appUsers.find((x) => x.email.toLowerCase() === (orig || email))
-  if (ex) {
-    Object.assign(ex, { email, name, full_name: ex.full_name || name, wa_number, role, portal_role_id, brand, client_id, position_title, allowed_submenus, active })
-    toast('Akses user ' + email + ' diperbarui.')
-  } else {
-    if (TP.appUsers.some((x) => x.email.toLowerCase() === email)) return toast('Email tersebut sudah terdaftar.')
-    TP.appUsers.push({ email, name, full_name: name, wa_number, role, portal_role_id, brand, client_id, position_title, allowed_submenus, active })
-    toast('User baru ' + email + ' ditambahkan ke whitelist app_users.')
+
+  const payload = {
+    email,
+    name,
+    full_name: name,
+    wa_number,
+    role,
+    portal_role_id,
+    brand: selectedBrands[0] || null,
+    brands: selectedBrands,
+    client_id: selectedClientIds[0] || '',
+    client_ids: selectedClientIds,
+    position_title,
+    allowed_submenus,
+    active,
+    ...(password ? { password } : {}),
   }
-  tpLog('PIC', 'ADMIN RBAC', `Direktur memperbarui whitelist app_users untuk ${email} (${role}).`)
-  tpSave(); tpCloseOverlay(true); tpRefresh()
+
+  const submitBtn = form.querySelector('[data-tp-submit]') || form.querySelector('button[type="submit"]')
+  const prevBtnHtml = submitBtn ? submitBtn.innerHTML : ''
+  form.dataset.submitting = '1'
+  if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Menyimpan...' }
+
+  try {
+    const useServerApi = window.SBDB && typeof window.SBDB.adminCreateUser === 'function'
+    let savedUser = null
+    if (useServerApi) {
+      const res = isEdit
+        ? await window.SBDB.adminUpdateUser(origId || orig, payload)
+        : await window.SBDB.adminCreateUser(payload)
+      if (!res || !res.ok) {
+        toast((res && res.error) || 'Gagal menyimpan akun ke server.')
+        return
+      }
+      savedUser = res.user || payload
+    } else {
+      savedUser = payload
+    }
+
+    TP.appUsers = Array.isArray(TP.appUsers) ? TP.appUsers : []
+    const idx = TP.appUsers.findIndex((x) => (origId && x.id === origId) || String(x.email || '').toLowerCase() === (orig || email))
+    const mergedUser = Object.assign({}, idx >= 0 ? TP.appUsers[idx] : {}, savedUser, {
+      brands: Array.isArray(savedUser.brands) ? savedUser.brands : selectedBrands,
+      client_ids: Array.isArray(savedUser.client_ids) ? savedUser.client_ids : selectedClientIds,
+    })
+    if (idx >= 0) TP.appUsers[idx] = mergedUser
+    else TP.appUsers.push(mergedUser)
+
+    tpLog('PIC', 'ADMIN RBAC', `Super Admin ${isEdit ? 'memperbarui' : 'menambahkan'} akun ${email} (${role}${selectedBrands.length ? ', klien: ' + selectedBrands.join(', ') : ''}).`)
+    try { localStorage.setItem(TP_KEY, JSON.stringify(TP)) } catch {}
+    tpCloseOverlay(true)
+    tpRefresh()
+    toast(isEdit ? `Akun ${email} berhasil diperbarui.` : `Akun ${email} berhasil dibuat dan siap digunakan login.`)
+  } finally {
+    form.dataset.submitting = ''
+    if (submitBtn) { submitBtn.disabled = false; submitBtn.innerHTML = prevBtnHtml }
+  }
 }
 
-function tpToggleAdminUser(email) {
-  if (!tpIsSuperAdmin()) return
-  const u = (TP.appUsers || []).find((x) => x.email.toLowerCase() === String(email).toLowerCase())
+async function tpToggleAdminUser(email) {
+  if (!tpIsSuperAdmin()) return toast('Hanya Super Admin yang dapat mengubah status akun.')
+  const u = (TP.appUsers || []).find((x) => String(x.email || '').toLowerCase() === String(email).toLowerCase())
   if (!u) return
-  if (u.email.toLowerCase() === tpCurrentEmail()) return toast('Tidak dapat menonaktifkan akun Direktur aktif.')
-  u.active = u.active === false
-  tpLog('PIC', 'ADMIN RBAC', `Direktur ${u.active ? 'mengaktifkan' : 'menonaktifkan'} user ${u.email}.`)
-  tpSave(); tpRefresh(); toast(`Status user ${u.email} diubah.`)
+  if (String(u.email || '').toLowerCase() === tpCurrentEmail()) return toast('Tidak dapat menonaktifkan akun Super Admin aktif.')
+  const nextActive = u.active === false
+  if (String(u.role || '').toUpperCase() === 'SUPER_ADMIN' && !nextActive) {
+    const otherSuper = (TP.appUsers || []).filter((x) => x && x.active !== false && String(x.role || '').toUpperCase() === 'SUPER_ADMIN' && String(x.email || '').toLowerCase() !== String(u.email || '').toLowerCase())
+    if (!otherSuper.length) return toast('Tidak dapat menonaktifkan Super Admin terakhir.')
+  }
+  if (window.SBDB && typeof window.SBDB.adminUpdateUser === 'function') {
+    const res = await window.SBDB.adminUpdateUser(u.id || u.email, { active: nextActive })
+    if (!res || !res.ok) return toast((res && res.error) || 'Gagal mengubah status akun di server.')
+  }
+  u.active = nextActive
+  tpLog('PIC', 'ADMIN RBAC', `Super Admin ${u.active ? 'mengaktifkan' : 'menonaktifkan'} user ${u.email}.`)
+  try { localStorage.setItem(TP_KEY, JSON.stringify(TP)) } catch {}
+  tpRefresh(); toast(`Status user ${u.email} diubah menjadi ${u.active ? 'Aktif' : 'Nonaktif'}.`)
 }
 
 function tpDeleteAdminUser(email) {
-  if (!tpIsSuperAdmin()) return
+  if (!tpIsSuperAdmin()) return toast('Hanya Super Admin yang dapat menghapus akun.')
   const target = String(email || '').toLowerCase()
-  if (target === tpCurrentEmail()) return toast('Akun Direktur yang sedang login tidak dapat dihapus.')
-  tpConfirm('Hapus user dari whitelist?', `Email <strong>${esc(email)}</strong> akan dihapus dari daftar akses <code>app_users</code>.`, 'Ya, hapus user', () => {
-    TP.appUsers = (TP.appUsers || []).filter((x) => x.email.toLowerCase() !== target)
-    if (window.SBDB && typeof window.SBDB.deleteRemoteRecord === 'function') {
-      window.SBDB.deleteRemoteRecord('app_users', 'email', target).catch(() => {})
+  if (target === tpCurrentEmail()) return toast('Akun Super Admin yang sedang login tidak dapat dihapus.')
+  const u = (TP.appUsers || []).find((x) => String(x.email || '').toLowerCase() === target)
+  if (!u) return
+  if (String(u.role || '').toUpperCase() === 'SUPER_ADMIN' && u.active !== false) {
+    const otherSuper = (TP.appUsers || []).filter((x) => x && x.active !== false && String(x.role || '').toUpperCase() === 'SUPER_ADMIN' && String(x.email || '').toLowerCase() !== target)
+    if (!otherSuper.length) return toast('Tidak dapat menghapus Super Admin terakhir di sistem.')
+  }
+  tpConfirm('Hapus akun permanen?', `Akun <strong>${esc(email)}</strong> akan dihapus secara permanen dari Supabase Auth, <code>app_users</code>, dan relasi kliennya. Tindakan ini tidak dapat dibatalkan.`, 'Ya, hapus permanen', async () => {
+    if (window.SBDB && typeof window.SBDB.adminDeleteUser === 'function') {
+      const res = await window.SBDB.adminDeleteUser(u.id || target)
+      if (!res || !res.ok) {
+        toast((res && res.error) || 'Gagal menghapus akun dari database.')
+        return
+      }
     }
-    tpLog('PIC', 'ADMIN RBAC', `Direktur menghapus user ${email} dari app_users.`)
-    tpSave(); tpRefresh(); toast('User dihapus dari whitelist.')
+    TP.appUsers = (TP.appUsers || []).filter((x) => String(x.email || '').toLowerCase() !== target)
+    tpLog('PIC', 'ADMIN RBAC', `Super Admin menghapus permanen akun ${email}.`)
+    try { localStorage.setItem(TP_KEY, JSON.stringify(TP)) } catch {}
+    tpRefresh()
+    toast(`Akun ${email} berhasil dihapus permanen.`)
   }, 'bad')
 }
 
@@ -3848,6 +4052,19 @@ document.addEventListener('submit', (e) => {
       TP_PREFS.nama = fullName
       if (typeof tpSavePrefs === 'function') tpSavePrefs()
     }
+    const profilePatch = {
+      name: fullName,
+      full_name: fullName,
+      avatar_url: avatarUrl,
+      bio,
+      wa_number: waNumber,
+      ...(isSA ? { employee_id: employeeId } : {}),
+    }
+    if (window.SBDB && typeof window.SBDB.updateMyProfile === 'function') {
+      window.SBDB.updateMyProfile(profilePatch).then((r) => {
+        if (r && r.ok === false && r.error) toast('Gagal menyimpan profil ke server: ' + r.error)
+      }).catch(() => {})
+    }
     tpLog(tpActorTag(), 'PROFIL AKUN', `${fullName} memperbarui profil${employeeId ? ' · NIK ' + employeeId : ''}.`)
     tpSave(); tpRefresh(); toast('Profil akun berhasil diperbarui.')
   } else if (k === 'front-config') {
@@ -4135,7 +4352,9 @@ document.addEventListener('submit', (e) => {
     item.edited_at = new Date().toISOString()
     TP_UI.chatEditId = ''
     if (window.SBDB && typeof window.SBDB.updateWorkspaceChat === 'function') {
-      window.SBDB.updateWorkspaceChat(id, { message: nextMsg, mentions, is_edited: true, edited_at: item.edited_at }).catch(() => {})
+      window.SBDB.updateWorkspaceChat(id, nextMsg, mentions).then((r) => {
+        if (r && r.ok === false && r.error) toast('Gagal memperbarui chat di server: ' + r.error)
+      }).catch(() => {})
     }
     tpSave(); tpRefresh(); toast('Pesan chat diperbarui.')
   } else if (k === 'validasi-sign') {
@@ -4257,4 +4476,111 @@ document.addEventListener('keydown', (e) => {
   if ((e.key === 'Enter' || e.key === ' ') && t instanceof Element && t.getAttribute('role') === 'button' && t.tagName !== 'BUTTON' && t.dataset.tpAct) {
     e.preventDefault(); t.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   }
+})
+
+/* ---------- Multi-Client Picker & Password Visibility Interactions ---------- */
+function tpSyncMultiClientChips(pickerEl) {
+  if (!pickerEl) return
+  const chipsWrap = pickerEl.querySelector('.tp-mc-chips')
+  if (!chipsWrap) return
+  const checked = [...pickerEl.querySelectorAll('input[type="checkbox"]:checked')].map((c) => c.value)
+  if (checked.length) {
+    chipsWrap.innerHTML = checked.map((b) => `<span class="tp-mc-chip" data-mc-val="${esc(b)}"><span>${esc(b)}</span><button type="button" class="tp-mc-chip-x" data-mc-remove="${esc(b)}" aria-label="Hapus ${esc(b)}">×</button></span>`).join('')
+  } else {
+    const isFilter = pickerEl.dataset.mcFilterMode === '1'
+    chipsWrap.innerHTML = `<span class="tp-mc-placeholder">${isFilter ? 'Semua klien (Multi-pilih)' : 'Pilih satu atau lebih klien...'}</span>`
+  }
+  if (pickerEl.dataset.mcFilterMode === '1') {
+    TP_UI.brands = checked
+    TP_UI.brand = checked.length === 1 ? checked[0] : 'ALL'
+    tpRefresh()
+  }
+}
+
+document.addEventListener('click', (e) => {
+  const pwBtn = e.target.closest && e.target.closest('[data-tp-pw-toggle]')
+  if (pwBtn) {
+    const inp = document.getElementById(pwBtn.dataset.tpPwToggle)
+    if (inp) {
+      inp.type = inp.type === 'password' ? 'text' : 'password'
+      pwBtn.setAttribute('aria-pressed', inp.type === 'text' ? 'true' : 'false')
+    }
+    return
+  }
+  const rmBtn = e.target.closest && e.target.closest('[data-mc-remove]')
+  if (rmBtn) {
+    e.preventDefault(); e.stopPropagation()
+    const picker = rmBtn.closest('[data-mc-picker]')
+    const val = rmBtn.dataset.mcRemove
+    if (picker) {
+      const cb = [...picker.querySelectorAll('input[type="checkbox"]')].find((c) => c.value === val)
+      if (cb) cb.checked = false
+      tpSyncMultiClientChips(picker)
+    }
+    return
+  }
+  const allBtn = e.target.closest && e.target.closest('[data-mc-all]')
+  if (allBtn) {
+    e.preventDefault()
+    const picker = allBtn.closest('[data-mc-picker]')
+    if (picker) {
+      picker.querySelectorAll('.tp-mc-opt:not([hidden]) input[type="checkbox"]').forEach((c) => { c.checked = true })
+      tpSyncMultiClientChips(picker)
+    }
+    return
+  }
+  const clrBtn = e.target.closest && e.target.closest('[data-mc-clear]')
+  if (clrBtn) {
+    e.preventDefault()
+    const picker = clrBtn.closest('[data-mc-picker]')
+    if (picker) {
+      picker.querySelectorAll('input[type="checkbox"]').forEach((c) => { c.checked = false })
+      tpSyncMultiClientChips(picker)
+    }
+    return
+  }
+  const tog = e.target.closest && e.target.closest('[data-mc-toggle]')
+  if (tog) {
+    const picker = tog.closest('[data-mc-picker]')
+    const menu = picker && picker.querySelector('.tp-mc-menu')
+    if (menu) {
+      const willOpen = menu.hidden
+      document.querySelectorAll('[data-mc-picker] .tp-mc-menu').forEach((m) => { m.hidden = true })
+      menu.hidden = !willOpen
+      tog.setAttribute('aria-expanded', willOpen ? 'true' : 'false')
+      if (willOpen) {
+        const sInp = menu.querySelector('.tp-mc-search')
+        if (sInp) sInp.focus({ preventScroll: true })
+      }
+    }
+    return
+  }
+  if (!(e.target.closest && e.target.closest('[data-mc-picker]'))) {
+    document.querySelectorAll('[data-mc-picker] .tp-mc-menu').forEach((m) => {
+      if (!m.hidden) {
+        m.hidden = true
+        const b = m.parentElement && m.parentElement.querySelector('[data-mc-toggle]')
+        if (b) b.setAttribute('aria-expanded', 'false')
+      }
+    })
+  }
+})
+
+document.addEventListener('change', (e) => {
+  const chk = e.target.closest && e.target.closest('[data-mc-chk]')
+  if (chk) {
+    tpSyncMultiClientChips(chk.closest('[data-mc-picker]'))
+  }
+})
+
+document.addEventListener('input', (e) => {
+  const s = e.target.closest && e.target.closest('[data-mc-search]')
+  if (!s) return
+  const q = String(s.value || '').trim().toLowerCase()
+  const picker = s.closest('[data-mc-picker]')
+  if (!picker) return
+  picker.querySelectorAll('.tp-mc-opt').forEach((opt) => {
+    const lbl = opt.dataset.mcLabel || ''
+    opt.hidden = Boolean(q && !lbl.includes(q))
+  })
 })

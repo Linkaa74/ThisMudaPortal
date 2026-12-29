@@ -926,17 +926,17 @@ function loginPage(role = 'user') {
 
 function waQrModal() {
   return `
-  <div id="wa-qr-modal" class="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-6 backdrop-blur-sm" data-act="wa-qr-bg">
-    <div role="dialog" aria-modal="true" aria-labelledby="waqr-title" class="glass-surface w-full max-w-sm animate-[fadeUp_.2s_ease-out] rounded-3xl p-6 text-center shadow-2xl">
+  <div id="wa-qr-modal" class="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-4 sm:p-6 backdrop-blur-sm" data-act="wa-qr-bg">
+    <div role="dialog" aria-modal="true" aria-labelledby="waqr-title" class="glass-surface w-full max-w-sm max-h-[90dvh] overflow-y-auto animate-[fadeUp_.2s_ease-out] rounded-3xl p-6 text-center shadow-2xl">
       <div class="flex items-start justify-between gap-3">
         <div class="text-left">
           <p class="text-xs font-semibold uppercase tracking-wider text-azure">WhatsApp Resmi</p>
           <h2 id="waqr-title" class="font-display text-xl font-bold text-ink">Scan QR WhatsApp</h2>
         </div>
-        <button type="button" data-act="wa-qr-close" aria-label="Tutup" class="grid size-9 place-items-center rounded-xl border border-slate-200 text-slate-600 transition hover:bg-slate-100 hover:text-ink">${ic('X', 18)}</button>
+        <button type="button" data-act="wa-qr-close" aria-label="Tutup" class="grid size-11 place-items-center rounded-xl border border-slate-200 text-slate-600 transition hover:bg-slate-100 hover:text-ink">${ic('X', 18)}</button>
       </div>
       <div class="mt-5 flex justify-center">
-        <img src="/api/wa-qr" alt="QR Code WhatsApp ${esc(company.phone)}" width="208" height="208" class="size-52 rounded-2xl border border-slate-200 bg-white p-2 shadow-xs" />
+        <img src="/api/wa-qr" alt="QR Code WhatsApp ${esc(company.phone)}" width="208" height="208" loading="lazy" decoding="async" class="size-52 rounded-2xl border border-slate-200 bg-white p-2 shadow-xs" />
       </div>
       <p class="mt-4 font-mono text-sm font-bold tabular-nums text-ink">${esc(company.phone)}</p>
       <p class="mt-1 text-xs leading-relaxed text-slate-600">Pindai QR di atas menggunakan kamera atau aplikasi WhatsApp untuk terhubung langsung ke tim Muda Group.</p>
@@ -950,8 +950,8 @@ function waQrModal() {
 
 function confirmModal() {
   return `
-  <div id="confirm-modal" class="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-6 backdrop-blur-sm" data-act="confirm-no-bg">
-    <div role="alertdialog" aria-modal="true" aria-labelledby="cb-title" class="glass-surface w-full max-w-sm animate-[fadeUp_.2s_ease-out] rounded-3xl p-6 text-center shadow-2xl">
+  <div id="confirm-modal" class="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-4 sm:p-6 backdrop-blur-sm" data-act="confirm-no-bg">
+    <div role="alertdialog" aria-modal="true" aria-labelledby="cb-title" class="glass-surface w-full max-w-sm max-h-[90dvh] overflow-y-auto animate-[fadeUp_.2s_ease-out] rounded-3xl p-6 text-center shadow-2xl">
       <h2 id="cb-title" class="font-display text-xl font-bold text-ink">Yakin ingin kembali?</h2>
       <p class="mt-2 text-sm text-slate-600">Data yang sudah Anda isi di formulir pendaftaran tidak akan tersimpan.</p>
       <div class="mt-6 grid grid-cols-2 gap-3">

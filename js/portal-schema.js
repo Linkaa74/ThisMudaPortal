@@ -140,6 +140,58 @@
     return isSuperAdmin(sess);
   }
 
+  function getUserAssignedClientIds(sess) {
+    if (!sess) return [];
+    var out = [];
+    var push = function (v) {
+      var s = String(v || '').trim().toLowerCase();
+      if (s && out.indexOf(s) === -1) out.push(s);
+    };
+    if (Array.isArray(sess.client_ids)) sess.client_ids.forEach(push);
+    if (sess.client_id) push(sess.client_id);
+    if (Array.isArray(sess.brands)) {
+      sess.brands.forEach(function (b) {
+        var slug = normalizeClientName(b).toLowerCase().replace(/[^a-z0-9]+/g, '');
+        if (slug) push(slug);
+      });
+    }
+    if (sess.brand) {
+      var bslug = normalizeClientName(sess.brand).toLowerCase().replace(/[^a-z0-9]+/g, '');
+      if (bslug) push(bslug);
+    }
+    return out;
+  }
+
+  function getUserAssignedBrands(sess) {
+    if (!sess) return [];
+    var out = [];
+    var push = function (v) {
+      var s = normalizeClientName(v || '');
+      if (s && out.every(function (x) { return x.toLowerCase() !== s.toLowerCase(); })) out.push(s);
+    };
+    if (Array.isArray(sess.brands)) sess.brands.forEach(push);
+    if (sess.brand) push(sess.brand);
+    return out;
+  }
+
+  function canSessionAccessBrand(sess, targetBrand, targetClientId) {
+    if (!sess) return false;
+    if (isSuperAdmin(sess) || isSecretary(sess)) return true;
+    var role = portalRoleOf(sess);
+    var assignedIds = getUserAssignedClientIds(sess);
+    var assignedBrands = getUserAssignedBrands(sess).map(function (b) { return b.toLowerCase(); });
+    if (role !== 'Client' && assignedIds.length === 0 && assignedBrands.length === 0) return true;
+    var recCid = String(targetClientId || '').trim().toLowerCase();
+    var recBrand = normalizeClientName(targetBrand || '').toLowerCase();
+    var recSlug = recBrand.replace(/[^a-z0-9]+/g, '');
+    if (recCid && assignedIds.length) {
+      return assignedIds.indexOf(recCid) !== -1;
+    }
+    if (recBrand && assignedBrands.indexOf(recBrand) !== -1) return true;
+    if (recSlug && assignedIds.indexOf(recSlug) !== -1) return true;
+    return false;
+  }
+
   function filterByPicEmail(items, sess, options) {
     var list = Array.isArray(items) ? items : [];
     var opts = options || {};
@@ -148,20 +200,17 @@
 
     var role = portalRoleOf(sess);
     if (role === 'Client') {
-      var sessClientId = String(sess.client_id || '').trim().toLowerCase();
-      var brand = normalizeClientName(sess.brand || '').toLowerCase();
       return list.filter(function (it) {
         if (!it) return false;
-        var recClientId = String(it.client_id || '').trim().toLowerCase();
-        if (sessClientId && recClientId) {
-          return recClientId === sessClientId;
-        }
-        if (!brand) return false;
-        return normalizeClientName(it.brand || '').toLowerCase() === brand;
+        return canSessionAccessBrand(sess, it.brand, it.client_id);
       });
     }
 
     if (opts.universalCalendar) {
+      var staffIds = getUserAssignedClientIds(sess);
+      if (staffIds.length) {
+        return list.filter(function (it) { return it && canSessionAccessBrand(sess, it.brand, it.client_id); });
+      }
       return list.slice();
     }
 
@@ -1268,6 +1317,9 @@
     isManagerOps: isManagerOps,
     portalRoleOf: portalRoleOf,
     isDirectorCalendarBlocked: isDirectorCalendarBlocked,
+    getUserAssignedClientIds: getUserAssignedClientIds,
+    getUserAssignedBrands: getUserAssignedBrands,
+    canSessionAccessBrand: canSessionAccessBrand,
     filterByPicEmail: filterByPicEmail,
     normalizeCalStatus: normalizeCalStatus,
     calStatusMeta: calStatusMeta,

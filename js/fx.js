@@ -15,6 +15,7 @@
   let lastY = scrollY, tick = false
   const onScroll = () => {
     tick = false
+    if (document.body.classList.contains('tp-mode')) return
     const y = scrollY, max = Math.max(1, document.documentElement.scrollHeight - innerHeight)
     if (bar) bar.style.setProperty('--p', Math.min(1, y / max).toFixed(4))
     root.toggleAttribute('data-scrolled', y > 12)
@@ -49,6 +50,7 @@
   /* spotlight kartu, cahaya hero, tilt 3D, tombol magnetik (delegasi: aman setelah render ulang) */
   if (FINE) {
     addEventListener('pointermove', (e) => {
+      if (document.body.classList.contains('tp-mode')) return
       const t = e.target; if (!(t instanceof Element)) return
       const card = t.closest('.bento-card')
       if (card) { const r = card.getBoundingClientRect(); card.style.setProperty('--mx', e.clientX - r.left + 'px'); card.style.setProperty('--my', e.clientY - r.top + 'px') }

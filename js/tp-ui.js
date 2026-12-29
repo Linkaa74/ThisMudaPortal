@@ -180,10 +180,10 @@ function tpShell() {
   const displaySub = curated.roleOrNik || role
   const initials = displayName.split(/\s+/).slice(0, 2).map((w) => w[0] || '').join('').toUpperCase() || 'MG'
   const avatarHtml = curated.avatarUrl
-    ? `<img class="tp-avatar tp-avatar-img" src="${esc(curated.avatarUrl)}" alt="${esc(displayName)}">`
+    ? `<img class="tp-avatar tp-avatar-img" src="${esc(curated.avatarUrl)}" alt="${esc(displayName)}" loading="lazy" decoding="async">`
     : `<span class="tp-avatar" aria-hidden="true">${esc(initials)}</span>`
   const headerAvatarHtml = curated.avatarUrl
-    ? `<img class="tp-avatar tp-avatar--sm tp-avatar-img" src="${esc(curated.avatarUrl)}" alt="${esc(displayName)}">`
+    ? `<img class="tp-avatar tp-avatar--sm tp-avatar-img" src="${esc(curated.avatarUrl)}" alt="${esc(displayName)}" loading="lazy" decoding="async">`
     : `<span class="tp-avatar tp-avatar--sm" aria-hidden="true">${esc(initials)}</span>`
   const item = (id) => `<button type="button" class="tp-tab tp-nav-item" id="tab-${esc(id)}" aria-selected="${TP_UI.tab === id}" ${TP_UI.tab === id ? 'aria-current="page"' : ''} data-tp-act="tab" data-id="${esc(id)}">${ic(TP_NAV_ICON[id] || 'FileText', 18)}<span>${esc(tpTitleOf(id))}</span></button>`
   const groupedIds = new Set(TP_NAV_GROUPS.flatMap(([, list]) => list))
@@ -200,11 +200,9 @@ function tpShell() {
   const activePanelFn = menuAllowed ? (panels[TP_UI.tab] || (() => tpPanelCustomSub(TP_UI.tab))) : (panels[ids[0]] || tpPanelPengaturan)
   const noFilterTabs = ['pengaturan', 'performa', 'livetalent', 'kalender', 'visit', 'template', 'admin', 'chat', 'validasi', 'infoclient', 'dataklien', 'pantau', 'bayar', 'pph', 'surat', 'karyawan']
   const curTitle = tpTitleOf(TP_UI.tab)
-  if (TP_UI.tab === 'validasi' && typeof window.tpInitSignaturePad === 'function') {
-    setTimeout(() => window.tpInitSignaturePad(), 0)
-  }
   return `
   <div class="tp-app">
+    <div class="tp-side-backdrop" id="tp-side-backdrop" aria-hidden="true"></div>
     <aside class="tp-side" id="tp-side" aria-label="Menu utama">
       <div class="tp-user">${avatarHtml}
         <div><strong>${esc(displayName)}</strong><small>${esc(displaySub)}</small></div></div>
@@ -1592,7 +1590,15 @@ Object.assign(TP_ACTS, {
     if (onAnalysis) { location.hash = '#/pic'; return }
     tpRefresh()
   },
-  menu: (el) => { const s = $('#tp-side'); const open = s.classList.toggle('is-open'); el.setAttribute('aria-expanded', String(open)) },
+  menu: (el) => {
+    const s = $('#tp-side')
+    const bd = $('#tp-side-backdrop')
+    if (!s) return
+    const open = s.classList.toggle('is-open')
+    if (bd) bd.classList.toggle('is-open', open)
+    document.body.classList.toggle('tp-nav-open', open)
+    el.setAttribute('aria-expanded', String(open))
+  },
   view: (el) => tpViewItem(el.dataset.col, el.dataset.id),
   pg: (el) => { const n = +el.dataset.id; if (!n || el.disabled) return; TP_UI.pg = n; tpRefresh() },
   'cal-day': (el) => { TP_UI.calDay = el.dataset.id; tpRefresh() },
@@ -1688,8 +1694,11 @@ document.addEventListener('keydown', (e) => {
 })
 document.addEventListener('click', (e) => {
   const s = $('#tp-side')
-  if (s && s.classList.contains('is-open') && e.target instanceof Element && !s.contains(e.target) && !e.target.closest('[data-tp-act="menu"]')) {
+  const bd = $('#tp-side-backdrop')
+  if (s && s.classList.contains('is-open') && e.target instanceof Element && (!s.contains(e.target) || e.target === bd) && !e.target.closest('[data-tp-act="menu"]')) {
     s.classList.remove('is-open')
+    if (bd) bd.classList.remove('is-open')
+    document.body.classList.remove('tp-nav-open')
     const mb = $('[data-tp-act="menu"]')
     if (mb) mb.setAttribute('aria-expanded', 'false')
   }
@@ -2284,7 +2293,9 @@ function tpInvoiceOpen() {
   </div>`
   document.body.appendChild(bg)
   const refresh = () => { bg.querySelector('#inv-preview').innerHTML = tpInvoiceHtml(st.job, st.months, { only: st.only, note: st.note, signer: st.signer, recipient: st.recipient, signatureId: st.signatureId }) }
-  const close = () => { bg.remove(); document.removeEventListener('keydown', onKey) }
+  let invDebTimer = null
+  const refreshDebounced = () => { clearTimeout(invDebTimer); invDebTimer = setTimeout(refresh, 140) }
+  const close = () => { clearTimeout(invDebTimer); bg.remove(); document.removeEventListener('keydown', onKey) }
   const onKey = (e) => { if (e.key === 'Escape') close() }
   document.addEventListener('keydown', onKey)
   bg.addEventListener('input', (e) => {
@@ -2293,7 +2304,7 @@ function tpInvoiceOpen() {
     if (k === 'signer') st.signer = e.target.value
     if (k === 'recipient') st.recipient = e.target.value
     if (k === 'sec') syncSections()
-    refresh()
+    refreshDebounced()
   })
   bg.addEventListener('change', (e) => {
     const k = e.target.dataset.inv
@@ -2447,13 +2458,17 @@ Object.assign(TP_ACTS, {
   'tpl-print': () => { const t = TP_TPL.find((x) => x.id === TP_UI.tpl) || TP_TPL[0]; tpPrintHtml(tpTemplateRenderHtml(t, tpTplVals(t), TP_UI.tplSigId || '__auto__')) },
 })
 
+let _tpTplDebTimer = null
 document.addEventListener('input', (e) => {
   const t = e.target
   if (!t || !t.matches) return
   if (t.matches('[data-tp-tpl]')) {
     const tpl = TP_TPL.find((x) => x.id === TP_UI.tpl) || TP_TPL[0]
     tpTplVals(tpl)[t.dataset.tpTpl] = t.value
-    const pv = $('#tpl-preview'); if (pv) pv.innerHTML = tpTemplateRenderHtml(tpl, tpTplVals(tpl), TP_UI.tplSigId || '__auto__')
+    clearTimeout(_tpTplDebTimer)
+    _tpTplDebTimer = setTimeout(() => {
+      const pv = $('#tpl-preview'); if (pv) pv.innerHTML = tpTemplateRenderHtml(tpl, tpTplVals(tpl), TP_UI.tplSigId || '__auto__')
+    }, 140)
   }
 })
 document.addEventListener('change', (e) => {
@@ -2634,26 +2649,32 @@ function tpPanelAdmin() {
   const exp = window.PortalSchema ? window.PortalSchema.findExpiredAnnualAssets(TP.uploads) : []
   const navPool = [...new Set([...(cfg.navOrder || []), 'ringkasan', 'konten', 'video', 'live', 'kol', 'aset', 'kalender', 'visit', 'pantau', 'infoclient', 'dataklien', 'karyawan', 'bayar', 'pph', 'surat', 'uploads', ...(cfg.customSubmenus || []).map((c) => c.id)])]
 
+  const activeSuperAdminCount = users.filter((x) => x && x.active !== false && String(x.role || '').toUpperCase() === 'SUPER_ADMIN').length
   const userRows = users.map((u, idx) => {
     const posLbl = window.PortalSchema && typeof window.PortalSchema.positionLabelOf === 'function'
       ? window.PortalSchema.positionLabelOf(u)
       : (u.position_title || 'Tim Muda Group')
     const isDir = String(u.role || '').toUpperCase() === 'SUPER_ADMIN'
     const isCli = String(u.role || '').toUpperCase() === 'CLIENT'
-    const detailTxt = u.brand ? ('Klien: ' + u.brand) : (u.wa_number ? ('WA: ' + u.wa_number) : 'Tim Internal')
+    const assignedBrands = [...new Set([...(Array.isArray(u.brands) ? u.brands : []), ...(u.brand ? [u.brand] : [])].filter(Boolean))]
+    const detailHtml = assignedBrands.length
+      ? `<div class="tp-mc-table-chips">${assignedBrands.map((b) => `<span class="tp-mc-chip tp-mc-chip--sm">${esc(b)}</span>`).join('')}</div>`
+      : (u.wa_number ? `<span class="tp-hint">WA: ${esc(u.wa_number)}</span>` : '<span class="tp-hint">Tim Internal (Semua Klien)</span>')
+    const isSelf = String(u.email || '').toLowerCase() === tpCurrentEmail()
+    const isLastSuper = isDir && u.active !== false && activeSuperAdminCount <= 1
     return `
     <tr>
       <td>${idx + 1}</td>
       <td><strong>${esc(u.email)}</strong></td>
-      <td>${esc(u.name)}</td>
+      <td>${esc(u.full_name || u.name)}</td>
       <td>${tpChip(isDir ? 'ok' : isCli ? 'info' : 'mute', '', posLbl)}</td>
-      <td>${esc(detailTxt)}</td>
+      <td>${detailHtml}</td>
       <td>${Array.isArray(u.allowed_submenus) && u.allowed_submenus.length ? u.allowed_submenus.map((s) => esc(tpTitleOf(s))).join(', ') : '<span class="tp-hint">Bawaan jabatan</span>'}</td>
       <td>${u.active !== false ? tpChip('ok', 'Check', 'Aktif') : tpChip('warn', 'Lock', 'Nonaktif')}</td>
       <td><div class="tp-row-actions tp-actions--tight">
         <button type="button" class="tp-ib tp-ib--edit" data-tp-act="admin-user-edit" data-id="${esc(u.email)}">${ic('Pencil', 14)}<span>Ubah</span></button>
-        <button type="button" class="tp-ib tp-ib--ghost" data-tp-act="admin-user-toggle" data-id="${esc(u.email)}"><span>${u.active !== false ? 'Nonaktif' : 'Aktifkan'}</span></button>
-        ${u.email.toLowerCase() !== tpCurrentEmail() ? `<button type="button" class="tp-ib tp-ib--bad" data-tp-act="admin-user-del" data-id="${esc(u.email)}">${ic('Trash2', 14)}<span>Hapus</span></button>` : ''}
+        ${!isSelf && !isLastSuper ? `<button type="button" class="tp-ib tp-ib--ghost" data-tp-act="admin-user-toggle" data-id="${esc(u.email)}"><span>${u.active !== false ? 'Nonaktif' : 'Aktifkan'}</span></button>` : ''}
+        ${!isSelf && !isLastSuper ? `<button type="button" class="tp-ib tp-ib--bad" data-tp-act="admin-user-del" data-id="${esc(u.email)}">${ic('Trash2', 14)}<span>Hapus</span></button>` : `<span class="tp-hint" style="font-size:.75rem">${isSelf ? 'Akun aktif' : 'Super Admin terakhir'}</span>`}
       </div></td>
     </tr>`
   }).join('')
@@ -2745,7 +2766,7 @@ function tpPanelAdmin() {
           <h3 id="adm-u-h" class="tp-section-t">1. Whitelist Login &amp; Akses Posisi Tim</h3>
           <p class="tp-hint">Tambahkan, ubah, atau nonaktifkan email anggota tim &amp; klien beserta posisi dan sub-menu opsional.</p>
         </div>
-        <button type="button" class="tp-btn tp-btn--primary tp-btn--sm" data-tp-act="admin-user-add">${ic('Plus', 16)} Tambah User</button>
+        <button type="button" class="tp-btn tp-btn--primary tp-btn--sm" data-tp-act="admin-user-add">${ic('Plus', 16)} Tambah Admin / User</button>
       </div>
       <div class="tp-table-wrap">
         <table class="tp-table tp-table--main tp-table--admin">
@@ -2809,7 +2830,7 @@ function tpPanelAdmin() {
         <div class="tp-field" style="grid-column:1 / -1"><label for="fc-visi">Visi Perusahaan</label><textarea id="fc-visi" name="visi" class="tp-input" rows="2">${esc(fCfg.visi || '')}</textarea></div>
         <div class="tp-form-actions" style="grid-column:1 / -1;justify-content:flex-start"><button type="submit" class="tp-btn tp-btn--primary tp-btn--sm">${ic('Check', 16)} Simpan Konfigurasi Halaman Depan</button></div>
       </form>
-      <div style="border-top:1px solid var(--border);margin-top:1rem;padding-top:1rem">
+      <div style="border-top:1px solid var(--line);margin-top:1rem;padding-top:1rem">
         <div class="tp-table-head" style="padding:0 0 .7rem;border:0">
           <div>
             <h4 class="tp-h3" style="margin:0">Logo Klien Animasi Berjalan (Seamless Marquee)</h4>
@@ -2826,7 +2847,7 @@ function tpPanelAdmin() {
             return mqs.length ? mqs.map((m) => `
               <div class="tp-cfg-row">
                 <div style="display:flex;align-items:center;gap:.65rem;min-width:0">
-                  ${m.logo ? `<img class="tp-marquee-admin-thumb" src="${esc(typeof mgResolveFrontImg === 'function' ? mgResolveFrontImg(m.logo, m.logo) : m.logo)}" alt="${esc(m.name)}">` : `<span class="tp-marquee-admin-thumb" style="display:grid;place-items:center;font-weight:700">${esc((m.name || 'K').slice(0, 2).toUpperCase())}</span>`}
+                  ${m.logo ? `<img class="tp-marquee-admin-thumb" loading="lazy" decoding="async" src="${esc(typeof mgResolveFrontImg === 'function' ? mgResolveFrontImg(m.logo, m.logo) : m.logo)}" alt="${esc(m.name)}">` : `<span class="tp-marquee-admin-thumb" style="display:grid;place-items:center;font-weight:700">${esc((m.name || 'K').slice(0, 2).toUpperCase())}</span>`}
                   <div style="min-width:0">
                     <strong>${esc(m.name)}</strong> ${m.active === false ? tpChip('mute', '', 'Nonaktif') : tpChip('ok', 'Check', 'Tampil')}
                     <p class="tp-hint" style="margin:.1rem 0 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(m.logo || '')}</p>
@@ -2918,7 +2939,7 @@ function tpPanelAdmin() {
           <div class="tp-field" style="grid-column:1 / -1">
             <label for="adm-logo-url">URL / Berkas Logo Perusahaan</label>
             <div style="display:flex;gap:.8rem;align-items:center;flex-wrap:wrap">
-              <img id="adm-logo-prev" src="${esc(logoUrl)}" alt="Preview Logo" ${logoUrl ? '' : 'hidden'} style="height:48px;width:48px;object-fit:contain;border-radius:10px;border:1px solid var(--border);padding:4px;background:#fff">
+              <img id="adm-logo-prev" src="${esc(logoUrl)}" alt="Preview Logo" loading="lazy" decoding="async" ${logoUrl ? '' : 'hidden'} style="height:48px;width:48px;object-fit:contain;border-radius:10px;border:1px solid var(--line);padding:4px;background:#fff">
               <input id="adm-logo-url" name="letterhead_logo_url" class="tp-input" style="flex:1 1 240px" value="${esc(logoUrl)}" placeholder="https://... atau unggah PNG/SVG">
               <label class="tp-btn tp-btn--ghost tp-btn--sm" style="cursor:pointer">${ic('FileUp', 15)} Unggah Logo
                 <input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" data-tp-logo-file style="display:none">
@@ -3230,9 +3251,15 @@ window.tpInitSignaturePad = function () {
     if (e.cancelable) e.preventDefault()
   }
   const stop = () => { drawing = false }
-  c.addEventListener('pointerdown', start)
-  c.addEventListener('pointermove', move)
-  window.addEventListener('pointerup', stop)
+  if (window._tpSigPadAbort) {
+    try { window._tpSigPadAbort.abort() } catch {}
+  }
+  const ac = typeof AbortController === 'function' ? new AbortController() : null
+  window._tpSigPadAbort = ac
+  const sigOpts = ac ? { signal: ac.signal } : undefined
+  c.addEventListener('pointerdown', start, sigOpts)
+  c.addEventListener('pointermove', move, sigOpts)
+  window.addEventListener('pointerup', stop, sigOpts)
 }
 window.tpClearSignaturePad = function () {
   const c = document.getElementById('tp-sig-canvas')

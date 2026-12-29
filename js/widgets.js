@@ -438,6 +438,7 @@ async function submitLogin(form) {
         return PIC_ASSIGN[em] || 'pic_konten'
       }
       const targetUser = authRow ? {
+        id: authRow.id || '',
         name: authRow.full_name || authRow.name,
         full_name: authRow.full_name || authRow.name || '',
         avatar_url: authRow.avatar_url || '',
@@ -450,7 +451,9 @@ async function submitLogin(form) {
         rbacRole: authRow.role,
         portal_role_id: authRow.portal_role_id || resolvePid(authRow.role, authRow.email),
         brand: authRow.brand || '',
+        brands: Array.isArray(authRow.brands) ? authRow.brands : (authRow.brand ? [authRow.brand] : []),
         client_id: authRow.client_id || '',
+        client_ids: Array.isArray(authRow.client_ids) ? authRow.client_ids : (authRow.client_id ? [authRow.client_id] : []),
         allowed_submenus: authRow.allowed_submenus || null,
       } : {
         name: (sbRes.user && sbRes.user.user_metadata && sbRes.user.user_metadata.name) || emailCandidate.split('@')[0],

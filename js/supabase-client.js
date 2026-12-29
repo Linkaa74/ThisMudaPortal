@@ -27,7 +27,11 @@
   };
 
   var _syncTimer = null;
+  var _pendingSyncScope = null;
+  var _syncInFlight = false;
+  var _lastLocalMutationAt = 0;
   var _realtimeChannel = null;
+  var _realtimeHealthy = false;
   var _realtimeTimer = null;
   var _pollTimer = null;
   var _pagehideBound = false;
@@ -35,6 +39,51 @@
   var _sse = null;
   var _bc = typeof BroadcastChannel === 'function' ? new BroadcastChannel('muda-portal-rt') : null;
   var _lastSeenVersion = 0;
+
+  function normVisitStatus(raw) {
+    var s = String(raw || '').trim().toUpperCase();
+    if (s === 'SELESAI' || s === 'GREEN' || s === 'DONE') return 'SELESAI';
+    if (s === 'BATAL' || s === 'RED' || s === 'CANCELLED') return 'BATAL';
+    return 'TERJADWAL';
+  }
+
+  function hydrateUserMultiClient(u, joinByUser, clientById) {
+    var normName = function (v) { return window.PortalSchema ? window.PortalSchema.normalizeClientName(v) : String(v || '').trim(); };
+    var idSet = [];
+    var brandSet = [];
+    var addId = function (cid) {
+      var s = String(cid || '').trim();
+      if (!s) return;
+      if (idSet.every(function (x) { return x.toLowerCase() !== s.toLowerCase(); })) idSet.push(s);
+      var cObj = clientById && clientById[s.toLowerCase()];
+      if (cObj && cObj.name) addBrand(cObj.name);
+    };
+    var addBrand = function (b) {
+      var n = normName(b);
+      if (!n) return;
+      if (brandSet.every(function (x) { return x.toLowerCase() !== n.toLowerCase(); })) brandSet.push(n);
+    };
+    if (u && u.id && joinByUser && Array.isArray(joinByUser[u.id])) {
+      joinByUser[u.id].forEach(addId);
+    }
+    if (u && Array.isArray(u.client_ids)) u.client_ids.forEach(addId);
+    if (u && u.client_id) addId(u.client_id);
+    if (u && Array.isArray(u.brands)) u.brands.forEach(addBrand);
+    if (u && u.brand) addBrand(u.brand);
+    var normBrand = brandSet[0] || (u && u.brand ? normName(u.brand) : null);
+    var primaryId = idSet[0] || (u && u.client_id) || (normBrand ? String(normBrand).toLowerCase().replace(/[^a-z0-9]+/g, '') : '');
+    return Object.assign({}, u, {
+      full_name: u.full_name || u.name || '',
+      avatar_url: u.avatar_url || '',
+      employee_id: u.employee_id || '',
+      bio: u.bio || '',
+      wa_number: u.wa_number || '',
+      client_id: primaryId,
+      client_ids: idSet,
+      brand: normBrand,
+      brands: brandSet
+    });
+  }
 
 
   function emit(topic) {
@@ -119,15 +168,20 @@
   }
 
   function queueRealtimeReload(topic) {
-    if (_isApplyingRemote) return;
+    if (_isApplyingRemote || _syncInFlight) return;
+    if (Date.now() - _lastLocalMutationAt < 1800) return;
     clearTimeout(_realtimeTimer);
     _realtimeTimer = setTimeout(function () {
+      if (_syncInFlight || Date.now() - _lastLocalMutationAt < 1200) return;
       if (state.client && state.user) {
         syncFromCloud().catch(function () {});
+      } else {
+        syncSharedFromServer(topic).catch(function () {});
       }
-      syncSharedFromServer(topic).catch(function () {});
-      fetchFrontCms().catch(function () {});
-    }, 280);
+      if (topic === 'front_config' || topic === 'subsidiaries' || topic === 'landing_portfolios' || topic === 'document_settings' || topic === 'online' || topic === 'reconnect') {
+        fetchFrontCms().catch(function () {});
+      }
+    }, 650);
   }
 
   function subscribeSse() {
@@ -155,7 +209,7 @@
     if (!state.client || typeof state.client.channel !== 'function' || _realtimeChannel) return;
     try {
       var tables = [
-        'content_calendar', 'visit_schedules', 'media_assets', 'portal_records', 'app_users', 'clients', 'subsidiaries',
+        'content_calendar', 'visit_schedules', 'media_assets', 'portal_records', 'app_users', 'user_clients', 'clients', 'subsidiaries',
         'client_incidents', 'system_configs', 'finance_records',
         'kol_details', 'document_settings', 'landing_portfolios',
         'workspace_chats', 'document_validations', 'user_signatures',
@@ -170,10 +224,12 @@
       ch.subscribe(function (status) {
         if (status === 'SUBSCRIBED') {
           _rtAttempts = 0;
+          _realtimeHealthy = true;
           if (_rtWasDown) { _rtWasDown = false; queueRealtimeReload('reconnect'); } /* rekonsiliasi state setelah koneksi pulih */
           return;
         }
         if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          _realtimeHealthy = false;
           _rtWasDown = true;
           scheduleResubscribe();
         }
@@ -290,11 +346,16 @@
           state.accessToken = sessRes.data.session.access_token || null;
           state.providerToken = sessRes.data.session.provider_token || null;
         }
-        state.client.auth.onAuthStateChange(function (_event, session) {
+        state.client.auth.onAuthStateChange(function (event, session) {
           state.user = session ? session.user : null;
           state.accessToken = session ? (session.access_token || null) : null;
           state.providerToken = session ? (session.provider_token || state.providerToken) : null;
-          if (state.user) {
+          if (event === 'SIGNED_OUT') {
+            try {
+              localStorage.removeItem('muda_session');
+              if (typeof window.setAccount === 'function') window.setAccount(null);
+            } catch (e) { /* ignore */ }
+          } else if (state.user && (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED')) {
             syncFromCloud().catch(function () {});
           }
           emit();
@@ -315,26 +376,72 @@
       state.syncState = 'local';
     }
 
+    bindPagehideFlush();
     subscribeSse();
     await checkBackendHealth();
     await fetchFrontCms();
-    await syncSharedFromServer('init');
-    await fetchPlannerFeedback();
+    if (!state.client || !state.user) {
+      await syncSharedFromServer('init');
+    }
+    if (state.user) {
+      await fetchPlannerFeedback();
+    }
     startMultiDevicePolling();
     state.ready = true;
     emit('ready');
     return state.ready;
   }
 
+  function bindPagehideFlush() {
+    if (_pagehideBound || typeof window === 'undefined') return;
+    _pagehideBound = true;
+    var flushBeacon = function () {
+      if (!_syncTimer || !_pendingSyncScope) return;
+      clearTimeout(_syncTimer);
+      _syncTimer = null;
+      var scope = _pendingSyncScope;
+      _pendingSyncScope = null;
+      try {
+        var hdrs = buildAuthHeaders();
+        if (!hdrs['X-Portal-User'] && !hdrs.Authorization) return;
+        var payload = buildSharedPayload(scope);
+        fetch('/api/portal-sync', {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, hdrs),
+          body: JSON.stringify(payload),
+          keepalive: true
+        }).catch(function () {});
+      } catch (e) { /* ignore */ }
+    };
+    window.addEventListener('pagehide', flushBeacon);
+    window.addEventListener('beforeunload', flushBeacon);
+  }
+
   async function fetchAppUserByEmail(email) {
     if (!state.client || !email) return null;
     try {
-      var res = await state.client
-        .from('app_users')
-        .select('*')
-        .ilike('email', String(email).trim().toLowerCase())
-        .maybeSingle();
-      if (!res.error && res.data) return res.data;
+      var [res, clientsRes] = await Promise.all([
+        state.client.from('app_users').select('*').ilike('email', String(email).trim().toLowerCase()).maybeSingle(),
+        state.client.from('clients').select('id, name').limit(300)
+      ]);
+      if (!res.error && res.data) {
+        var clientById = {};
+        if (clientsRes && !clientsRes.error && Array.isArray(clientsRes.data)) {
+          clientsRes.data.forEach(function (c) {
+            if (c && c.id) clientById[String(c.id).toLowerCase()] = c;
+          });
+        }
+        var joinByUser = {};
+        if (res.data.id) {
+          try {
+            var ucRes = await state.client.from('user_clients').select('user_id, client_id').eq('user_id', res.data.id);
+            if (ucRes && !ucRes.error && Array.isArray(ucRes.data)) {
+              joinByUser[res.data.id] = ucRes.data.map(function (j) { return j.client_id; }).filter(Boolean);
+            }
+          } catch (e) { /* table may not exist yet */ }
+        }
+        return hydrateUserMultiClient(res.data, joinByUser, clientById);
+      }
     } catch (e) { /* ignore */ }
     return null;
   }
@@ -426,28 +533,48 @@
     if (!state.client) return false;
     try {
       state.syncState = 'connecting';
-      emit();
 
-      var res = await state.client
-        .from('portal_records')
-        .select('id, scope, payload, updated_at')
-        .in('id', ['workspace_tp', 'workspace_ext']);
+      var qResults = await Promise.all([
+        state.client.from('portal_records').select('id, scope, payload, updated_at').in('id', ['workspace_tp', 'workspace_ext', 'shared_tp_snapshot', 'shared_ext_snapshot']),
+        state.client.from('app_users').select('*'),
+        state.client.from('user_clients').select('user_id, client_id').then(function (r) { return r.error ? { data: [] } : r; }).catch(function () { return { data: [] }; }),
+        state.client.from('system_configs').select('key, value'),
+        state.client.from('content_calendar').select('*'),
+        state.client.from('visit_schedules').select('*').order('visit_date', { ascending: true }),
+        state.client.from('media_assets').select('*'),
+        state.client.from('subsidiaries').select('*').order('sort_order', { ascending: true }),
+        state.client.from('client_incidents').select('*'),
+        state.client.from('clients').select('*').order('name', { ascending: true }),
+        state.client.from('kol_details').select('*').order('created_at', { ascending: false }),
+        state.client.from('workspace_chats').select('*').order('created_at', { ascending: true }).limit(250),
+        state.client.from('document_validations').select('*').order('validated_at', { ascending: false }).limit(200),
+        state.client.from('user_signatures').select('*').order('is_default', { ascending: false }).order('updated_at', { ascending: false }).limit(200).then(function (r) { return r.error ? { error: r.error } : r; }).catch(function () { return { error: true }; }),
+        state.client.from('document_settings').select('*').eq('id', 'default').maybeSingle(),
+        state.client.from('landing_portfolios').select('*').order('sort_order', { ascending: true }),
+        state.client.from('finance_records').select('*').order('date', { ascending: false }),
+        state.client.from('client_recommendations').select('*').order('rec_date', { ascending: false }).limit(300),
+        state.client.from('client_monitoring').select('*').order('mon_date', { ascending: false }).limit(300)
+      ]);
 
-      if (!res.error && Array.isArray(res.data)) {
-        _isApplyingRemote = true;
-        try {
-          res.data.forEach(function (row) {
-            if (row.id === 'workspace_tp' && row.payload) {
-              localStorage.setItem('muda_tp_v5', JSON.stringify(row.payload));
-            }
-            if (row.id === 'workspace_ext' && row.payload) {
-              localStorage.setItem('muda_ext_v1', JSON.stringify(row.payload));
-            }
-          });
-        } finally {
-          _isApplyingRemote = false;
-        }
-      }
+      var res = qResults[0];
+      var usersRes = qResults[1];
+      var ucRes = qResults[2];
+      var cfgRes = qResults[3];
+      var calRes = qResults[4];
+      var visitRes = qResults[5];
+      var mediaRes = qResults[6];
+      var subRes = qResults[7];
+      var incRes = qResults[8];
+      var clientsRes = qResults[9];
+      var kolRes = qResults[10];
+      var chatRes = qResults[11];
+      var valRes = qResults[12];
+      var sigRes = qResults[13];
+      var docRes = qResults[14];
+      var pfRes = qResults[15];
+      var finRes = qResults[16];
+      var recRes = qResults[17];
+      var monRes = qResults[18];
 
       var prevTpStr = localStorage.getItem('muda_tp_v5') || '';
       var prevExtStr = localStorage.getItem('muda_ext_v1') || '';
@@ -456,24 +583,109 @@
       var changedTp = false;
       var changedExt = false;
 
-      var usersRes = await state.client.from('app_users').select('*');
-      if (!usersRes.error && Array.isArray(usersRes.data) && usersRes.data.length) {
-        tpLocal.appUsers = usersRes.data.map(function (u) {
-          var normBrand = u.brand && window.PortalSchema ? window.PortalSchema.normalizeClientName(u.brand) : (u.brand || null);
-          return Object.assign({}, u, {
-            full_name: u.full_name || u.name || '',
-            avatar_url: u.avatar_url || '',
-            employee_id: u.employee_id || '',
-            bio: u.bio || '',
-            wa_number: u.wa_number || '',
-            client_id: u.client_id || (normBrand ? String(normBrand).toLowerCase().replace(/[^a-z0-9]+/g, '') : ''),
-            brand: normBrand
-          });
+      if (!res.error && Array.isArray(res.data)) {
+        var bestTp = null;
+        var bestTpTs = Date.parse(tpLocal._updatedAt || '') || 0;
+        var bestExt = null;
+        var bestExtTs = Date.parse(extLocal._updatedAt || '') || 0;
+        res.data.forEach(function (row) {
+          if (!row || !row.payload || typeof row.payload !== 'object') return;
+          var ts = Date.parse(row.payload._updatedAt || row.updated_at || '') || 0;
+          if ((row.id === 'workspace_tp' || row.id === 'shared_tp_snapshot') && ts >= bestTpTs) {
+            bestTpTs = ts;
+            bestTp = Object.assign({}, row.payload, { _updatedAt: row.payload._updatedAt || row.updated_at || '' });
+          }
+          if ((row.id === 'workspace_ext' || row.id === 'shared_ext_snapshot') && ts >= bestExtTs) {
+            bestExtTs = ts;
+            bestExt = Object.assign({}, row.payload, { _updatedAt: row.payload._updatedAt || row.updated_at || '' });
+          }
         });
-        changedTp = true;
+        if (bestTp) {
+          tpLocal = Object.assign({}, tpLocal, bestTp);
+          changedTp = true;
+        }
+        if (bestExt) {
+          extLocal = Object.assign({}, extLocal, bestExt);
+          changedExt = true;
+        }
       }
 
-      var cfgRes = await state.client.from('system_configs').select('key, value');
+      var clientById = {};
+      if (!clientsRes.error && Array.isArray(clientsRes.data)) {
+        var nextProfiles = {};
+        var nextCustom = [];
+        clientsRes.data.forEach(function (cl) {
+          var cName = window.PortalSchema ? window.PortalSchema.normalizeClientName(cl.name) : cl.name;
+          if (cl && cl.id) clientById[String(cl.id).toLowerCase()] = { id: cl.id, name: cName };
+          nextProfiles[cName] = {
+            id: cl.id,
+            name: cName,
+            email: cl.email || '',
+            phone: cl.phone || '',
+            wa_number: cl.wa_number || '',
+            status: cl.status === 'PROSPECT' ? 'PROSPECT' : 'ACTIVE',
+            service_scopes: Array.isArray(cl.service_scopes) && cl.service_scopes.length ? cl.service_scopes : ['Integrasi Penuh'],
+            address: cl.address || '',
+            pic_contact: cl.pic_contact || '',
+            brand_notes: cl.brand_notes || '',
+            operational_details: cl.operational_details || '',
+            payroll_budget: Number(cl.payroll_budget || 0),
+            payroll_acc_status: Boolean(cl.payroll_acc_status),
+            payroll_acc_by: cl.payroll_acc_by || '',
+            payroll_acc_at: cl.payroll_acc_at || ''
+          };
+          if (nextCustom.indexOf(cName) === -1) nextCustom.push(cName);
+        });
+        extLocal.clientProfiles = nextProfiles;
+        extLocal.customClients = nextCustom;
+        extLocal._cloudHydrated = true;
+        changedExt = true;
+      }
+
+      var joinByUser = {};
+      if (ucRes && !ucRes.error && Array.isArray(ucRes.data)) {
+        ucRes.data.forEach(function (j) {
+          if (!j || !j.user_id || !j.client_id) return;
+          if (!joinByUser[j.user_id]) joinByUser[j.user_id] = [];
+          joinByUser[j.user_id].push(j.client_id);
+        });
+      }
+
+      if (!usersRes.error && Array.isArray(usersRes.data)) {
+        tpLocal.appUsers = usersRes.data.map(function (u) {
+          return hydrateUserMultiClient(u, joinByUser, clientById);
+        });
+        tpLocal._cloudHydrated = true;
+        changedTp = true;
+        // Keep active session's multi-client assignments synchronized with latest DB state
+        if (state.user && state.user.email) {
+          var meRow = tpLocal.appUsers.find(function (u) { return u && String(u.email || '').toLowerCase() === String(state.user.email || '').toLowerCase(); });
+          if (meRow) {
+            try {
+              var curSess = safeParseStorage('muda_session');
+              if (curSess && String(curSess.email || '').toLowerCase() === String(meRow.email || '').toLowerCase()) {
+                var updatedSess = Object.assign({}, curSess, {
+                  user_id: meRow.id || curSess.user_id || '',
+                  name: meRow.full_name || meRow.name || curSess.name,
+                  full_name: meRow.full_name || meRow.name || curSess.full_name,
+                  avatar_url: meRow.avatar_url || '',
+                  wa_number: meRow.wa_number || '',
+                  bio: meRow.bio || '',
+                  employee_id: meRow.employee_id || '',
+                  brand: meRow.brand || null,
+                  brands: Array.isArray(meRow.brands) ? meRow.brands : (meRow.brand ? [meRow.brand] : []),
+                  client_id: meRow.client_id || '',
+                  client_ids: Array.isArray(meRow.client_ids) ? meRow.client_ids : (meRow.client_id ? [meRow.client_id] : []),
+                  allowed_submenus: Array.isArray(meRow.allowed_submenus) ? meRow.allowed_submenus : curSess.allowed_submenus
+                });
+                localStorage.setItem('muda_session', JSON.stringify(updatedSess));
+                if (typeof window.TP_SESS !== 'undefined' && window.TP_SESS) Object.assign(window.TP_SESS, updatedSess);
+              }
+            } catch (e) { /* ignore */ }
+          }
+        }
+      }
+
       if (!cfgRes.error && Array.isArray(cfgRes.data) && cfgRes.data.length) {
         tpLocal.systemConfigs = tpLocal.systemConfigs || {};
         cfgRes.data.forEach(function (row) {
@@ -490,8 +702,7 @@
         changedTp = true;
       }
 
-      var calRes = await state.client.from('content_calendar').select('*');
-      if (!calRes.error && Array.isArray(calRes.data) && calRes.data.length) {
+      if (!calRes.error && Array.isArray(calRes.data)) {
         tpLocal.scheduledPosts = calRes.data.map(function (c) {
           var fbNote = c.client_feedback_note || c.client_revision_note || '';
           var platformsArr = window.PortalSchema
@@ -534,14 +745,14 @@
         changedTp = true;
       }
 
-      var visitRes = await state.client.from('visit_schedules').select('*').order('visit_date', { ascending: true });
       if (!visitRes.error && Array.isArray(visitRes.data)) {
-        tpLocal.visitSchedules = visitRes.data;
+        tpLocal.visitSchedules = visitRes.data.map(function (v) {
+          return Object.assign({}, v, { status: normVisitStatus(v.status) });
+        });
         changedTp = true;
       }
 
-      var mediaRes = await state.client.from('media_assets').select('*');
-      if (!mediaRes.error && Array.isArray(mediaRes.data) && mediaRes.data.length) {
+      if (!mediaRes.error && Array.isArray(mediaRes.data)) {
         tpLocal.uploads = mediaRes.data.map(function (m) {
           var p = m.payload && typeof m.payload === 'object' ? m.payload : {};
           return Object.assign({}, p, {
@@ -574,16 +785,16 @@
         changedTp = true;
       }
 
-      var subRes = await state.client.from('subsidiaries').select('*').order('sort_order', { ascending: true });
-      if (!subRes.error && Array.isArray(subRes.data) && subRes.data.length) {
+      if (!subRes.error && Array.isArray(subRes.data)) {
         tpLocal.subsidiaries = subRes.data;
         try { localStorage.setItem('muda_subs_v1', JSON.stringify(subRes.data)); } catch (e) { /* ignore */ }
         changedTp = true;
       }
 
-      var incRes = await state.client.from('client_incidents').select('*');
-      if (!incRes.error && Array.isArray(incRes.data) && incRes.data.length) {
+      if (!incRes.error && Array.isArray(incRes.data)) {
         tpLocal.incidentTickets = incRes.data.map(function (inc) {
+          var analysisTxt = inc.analysis || '';
+          var evUrl = inc.evidence_url || '';
           return {
             id: inc.id,
             client_id: inc.client_id || '',
@@ -593,8 +804,10 @@
             category: inc.category || 'human_error',
             platform: inc.platform || '',
             sessionDate: inc.session_date ? String(inc.session_date).slice(0, 10) : '',
-            analysis: inc.analysis || '',
-            evidence_url: inc.evidence_url || '',
+            analysis: analysisTxt,
+            picAnalysis: analysisTxt,
+            evidence_url: evUrl,
+            evidencePreviewUrl: evUrl,
             severity: inc.severity || 'medium',
             status: inc.status || 'open',
             handoverRequested: Boolean(inc.handover_requested),
@@ -607,33 +820,6 @@
         changedTp = true;
       }
 
-      var clientsRes = await state.client.from('clients').select('*');
-      if (!clientsRes.error && Array.isArray(clientsRes.data) && clientsRes.data.length) {
-        extLocal.clientProfiles = extLocal.clientProfiles || {};
-        clientsRes.data.forEach(function (cl) {
-          var cName = window.PortalSchema ? window.PortalSchema.normalizeClientName(cl.name) : cl.name;
-          extLocal.clientProfiles[cName] = {
-            id: cl.id,
-            name: cName,
-            email: cl.email || '',
-            phone: cl.phone || '',
-            wa_number: cl.wa_number || '',
-            status: cl.status === 'PROSPECT' ? 'PROSPECT' : 'ACTIVE',
-            service_scopes: Array.isArray(cl.service_scopes) && cl.service_scopes.length ? cl.service_scopes : ['Integrasi Penuh'],
-            address: cl.address || '',
-            pic_contact: cl.pic_contact || '',
-            brand_notes: cl.brand_notes || '',
-            operational_details: cl.operational_details || '',
-            payroll_budget: Number(cl.payroll_budget || 0),
-            payroll_acc_status: Boolean(cl.payroll_acc_status),
-            payroll_acc_by: cl.payroll_acc_by || '',
-            payroll_acc_at: cl.payroll_acc_at || ''
-          };
-        });
-        changedExt = true;
-      }
-
-      var kolRes = await state.client.from('kol_details').select('*').order('created_at', { ascending: false });
       if (!kolRes.error && Array.isArray(kolRes.data)) {
         tpLocal.kolDetails = kolRes.data.map(function (k) {
           return Object.assign({}, k, {
@@ -643,7 +829,6 @@
         changedTp = true;
       }
 
-      var chatRes = await state.client.from('workspace_chats').select('*').order('created_at', { ascending: true }).limit(250);
       if (!chatRes.error && Array.isArray(chatRes.data)) {
         tpLocal.workspaceChats = chatRes.data.map(function (c) {
           return Object.assign({}, c, {
@@ -653,7 +838,6 @@
         changedTp = true;
       }
 
-      var valRes = await state.client.from('document_validations').select('*').order('validated_at', { ascending: false }).limit(200);
       if (!valRes.error && Array.isArray(valRes.data)) {
         tpLocal.documentValidations = valRes.data.map(function (v) {
           return Object.assign({}, v, {
@@ -664,28 +848,22 @@
         changedTp = true;
       }
 
-      try {
-        var sigRes = await state.client.from('user_signatures').select('*').order('is_default', { ascending: false }).order('updated_at', { ascending: false }).limit(200);
-        if (!sigRes.error && Array.isArray(sigRes.data)) {
-          tpLocal.userSignatures = window.PortalSchema
-            ? sigRes.data.map(window.PortalSchema.normalizeUserSignature).filter(Boolean)
-            : sigRes.data;
-          changedTp = true;
-        }
-      } catch (e) { /* table may not be migrated yet */ }
+      if (sigRes && !sigRes.error && Array.isArray(sigRes.data)) {
+        tpLocal.userSignatures = window.PortalSchema
+          ? sigRes.data.map(window.PortalSchema.normalizeUserSignature).filter(Boolean)
+          : sigRes.data;
+        changedTp = true;
+      }
 
-      var docRes = await state.client.from('document_settings').select('*').eq('id', 'default').maybeSingle();
       if (!docRes.error && docRes.data) {
         try { localStorage.setItem('muda_doc_settings_v1', JSON.stringify(docRes.data)); } catch (e) { /* ignore */ }
       }
 
-      var pfRes = await state.client.from('landing_portfolios').select('*').order('sort_order', { ascending: true });
-      if (!pfRes.error && Array.isArray(pfRes.data) && pfRes.data.length) {
+      if (!pfRes.error && Array.isArray(pfRes.data)) {
         try { localStorage.setItem('muda_portfolios_v1', JSON.stringify(pfRes.data)); } catch (e) { /* ignore */ }
       }
 
-      var finRes = await state.client.from('finance_records').select('*').order('date', { ascending: false });
-      if (!finRes.error && Array.isArray(finRes.data) && finRes.data.length) {
+      if (!finRes.error && Array.isArray(finRes.data)) {
         extLocal.financeRecords = finRes.data.map(function (f) {
           return Object.assign({}, f, {
             amount: window.PortalSchema ? window.PortalSchema.parseIdrAmount(f.amount) : (Number(f.amount) || 0)
@@ -711,8 +889,7 @@
         changedExt = true;
       }
 
-      var recRes = await state.client.from('client_recommendations').select('*').order('rec_date', { ascending: false }).limit(300);
-      if (!recRes.error && Array.isArray(recRes.data) && recRes.data.length) {
+      if (!recRes.error && Array.isArray(recRes.data)) {
         extLocal.data = extLocal.data || {};
         extLocal.data.rekomendasi = recRes.data.map(function (r) {
           return {
@@ -729,8 +906,7 @@
         changedExt = true;
       }
 
-      var monRes = await state.client.from('client_monitoring').select('*').order('mon_date', { ascending: false }).limit(300);
-      if (!monRes.error && Array.isArray(monRes.data) && monRes.data.length) {
+      if (!monRes.error && Array.isArray(monRes.data)) {
         extLocal.data = extLocal.data || {};
         extLocal.data.monitoring = monRes.data.map(function (m) {
           return {
@@ -765,8 +941,9 @@
       state.lastError = '';
       if (hasDiff) {
         notifyWorkspaceReload('cloud');
+      } else {
+        emit('cloud');
       }
-      emit();
       return true;
     } catch (err) {
       state.syncState = 'error';
@@ -780,49 +957,37 @@
     if (!state.client || !state.user) return false;
     var who = state.user.email || 'portal';
     var now = new Date().toISOString();
+    var sess = window.TP_SESS || safeParseStorage('muda_session');
+    var isSuper = Boolean(window.PortalSchema && sess && window.PortalSchema.isSuperAdmin(sess));
+    _syncInFlight = true;
+    _lastLocalMutationAt = Date.now();
+    var errors = [];
+    var track = function (label, r) {
+      if (r && r.error) errors.push(label + ': ' + (r.error.message || 'error'));
+    };
     try {
       if (!scope || scope === 'tp') {
         var tp = safeParseStorage('muda_tp_v5');
         if (tp) {
-          await state.client.from('portal_records').upsert({
+          tp._updatedAt = now;
+          try { localStorage.setItem('muda_tp_v5', JSON.stringify(tp)); } catch (e) { /* ignore */ }
+          track('portal_records(tp)', await state.client.from('portal_records').upsert({
             id: 'workspace_tp',
             scope: 'tp',
             payload: tp,
             updated_by: who,
             updated_at: now
-          }, { onConflict: 'id' });
+          }, { onConflict: 'id' }));
 
-          if (Array.isArray(tp.appUsers) && tp.appUsers.length) {
-            await state.client.from('app_users').upsert(tp.appUsers.map(function (u) {
-              return {
-                email: String(u.email || '').toLowerCase(),
-                name: u.full_name || u.name || 'User',
-                full_name: u.full_name || u.name || 'User',
-                avatar_url: u.avatar_url || '',
-                employee_id: u.employee_id || '',
-                bio: u.bio || '',
-                wa_number: u.wa_number || '',
-                client_id: u.client_id || '',
-                role: u.role || 'PIC',
-                portal_role_id: u.portal_role_id || 'pic_konten',
-                brand: u.brand || null,
-                position_title: u.position_title || '',
-                allowed_submenus: Array.isArray(u.allowed_submenus) ? u.allowed_submenus : [],
-                active: u.active !== false,
-                updated_at: now
-              };
-            }), { onConflict: 'email' });
-          }
-
-          if (tp.systemConfigs && typeof tp.systemConfigs === 'object') {
+          if (isSuper && tp.systemConfigs && typeof tp.systemConfigs === 'object') {
             var cfgRows = Object.keys(tp.systemConfigs).map(function (k) {
               return { key: k, value: tp.systemConfigs[k], updated_by: who, updated_at: now };
             });
-            if (cfgRows.length) await state.client.from('system_configs').upsert(cfgRows, { onConflict: 'key' });
+            if (cfgRows.length) track('system_configs', await state.client.from('system_configs').upsert(cfgRows, { onConflict: 'key' }));
           }
 
-          if (Array.isArray(tp.subsidiaries) && tp.subsidiaries.length) {
-            await state.client.from('subsidiaries').upsert(tp.subsidiaries.map(function (s, idx) {
+          if (isSuper && Array.isArray(tp.subsidiaries) && tp.subsidiaries.length) {
+            track('subsidiaries', await state.client.from('subsidiaries').upsert(tp.subsidiaries.map(function (s, idx) {
               return {
                 id: String(s.id),
                 name: String(s.name || 'Entitas'),
@@ -837,13 +1002,13 @@
                 sort_order: Number(s.sort_order ?? idx),
                 updated_at: now
               };
-            }), { onConflict: 'id' });
+            }), { onConflict: 'id' }));
           }
 
           if (Array.isArray(tp.incidentTickets)) {
             var activeInc = tp.incidentTickets.filter(function (x) { return x && !x.isDeleted; });
             if (activeInc.length) {
-              await state.client.from('client_incidents').upsert(activeInc.map(function (inc) {
+              track('client_incidents', await state.client.from('client_incidents').upsert(activeInc.map(function (inc) {
                 return {
                   id: String(inc.id),
                   client_id: String(inc.client_id || String(inc.brand || '').toLowerCase().replace(/[^a-z0-9]+/g, '')),
@@ -853,8 +1018,8 @@
                   category: inc.category || 'human_error',
                   platform: inc.platform || '',
                   session_date: inc.sessionDate ? String(inc.sessionDate).slice(0, 10) : null,
-                  analysis: inc.analysis || '',
-                  evidence_url: inc.evidence_url || '',
+                  analysis: inc.picAnalysis || inc.analysis || '',
+                  evidence_url: inc.evidencePreviewUrl || inc.evidence_url || '',
                   severity: inc.severity || 'medium',
                   status: inc.status || 'open',
                   handover_requested: Boolean(inc.handoverRequested),
@@ -862,14 +1027,14 @@
                   client_handover_feedback: inc.clientHandoverFeedback || '',
                   updated_at: now
                 };
-              }), { onConflict: 'id' });
+              }), { onConflict: 'id' }));
             }
           }
 
           if (Array.isArray(tp.scheduledPosts)) {
             var activeCal = tp.scheduledPosts.filter(function (c) { return c && !c.isDeleted; });
             if (activeCal.length) {
-              await state.client.from('content_calendar').upsert(activeCal.map(function (c) {
+              track('content_calendar', await state.client.from('content_calendar').upsert(activeCal.map(function (c) {
                 var fbNote = c.client_feedback_note || c.client_revision_note || null;
                 var plats = window.PortalSchema
                   ? window.PortalSchema.normalizePlatforms(Array.isArray(c.platforms) && c.platforms.length ? c.platforms : (c.platform || 'Instagram'))
@@ -904,12 +1069,12 @@
                   client_feedback_at: c.client_feedback_at || null,
                   updated_at: now
                 };
-              }), { onConflict: 'id' });
+              }), { onConflict: 'id' }));
             }
           }
 
           if (Array.isArray(tp.visitSchedules) && tp.visitSchedules.length) {
-            await state.client.from('visit_schedules').upsert(tp.visitSchedules.filter(Boolean).map(function (v) {
+            track('visit_schedules', await state.client.from('visit_schedules').upsert(tp.visitSchedules.filter(Boolean).map(function (v) {
               return {
                 id: String(v.id),
                 visit_date: String(v.visit_date || now).slice(0, 10),
@@ -920,15 +1085,15 @@
                 pic_name: v.pic_name || '',
                 pic_email: v.pic_email || who,
                 purpose: v.purpose || '',
-                status: window.PortalSchema ? window.PortalSchema.normalizeCalStatus(v.status || 'YELLOW') : 'YELLOW',
+                status: normVisitStatus(v.status),
                 notes: v.notes || '',
                 updated_at: now
               };
-            }), { onConflict: 'id' });
+            }), { onConflict: 'id' }));
           }
 
           if (Array.isArray(tp.kolDetails) && tp.kolDetails.length) {
-            await state.client.from('kol_details').upsert(tp.kolDetails.map(function (k) {
+            track('kol_details', await state.client.from('kol_details').upsert(tp.kolDetails.map(function (k) {
               return {
                 id: String(k.id),
                 campaign_id: String(k.campaign_id || ''),
@@ -943,13 +1108,13 @@
                 notes: k.notes || '',
                 updated_at: now
               };
-            }), { onConflict: 'id' });
+            }), { onConflict: 'id' }));
           }
 
           if (Array.isArray(tp.uploads)) {
             var activeMedia = tp.uploads.filter(function (u) { return u && !u.isDeleted && !u.purged_at; });
             if (activeMedia.length) {
-              await state.client.from('media_assets').upsert(activeMedia.map(function (u) {
+              track('media_assets', await state.client.from('media_assets').upsert(activeMedia.map(function (u) {
                 return {
                   id: String(u.id),
                   collection: String(u.category || 'uploads'),
@@ -990,7 +1155,7 @@
                   created_at: u.created_at || now,
                   updated_at: now
                 };
-              }), { onConflict: 'id' });
+              }), { onConflict: 'id' }));
             }
           }
         }
@@ -999,19 +1164,21 @@
       if (!scope || scope === 'ext') {
         var ext = safeParseStorage('muda_ext_v1');
         if (ext) {
-          await state.client.from('portal_records').upsert({
+          ext._updatedAt = now;
+          try { localStorage.setItem('muda_ext_v1', JSON.stringify(ext)); } catch (e) { /* ignore */ }
+          track('portal_records(ext)', await state.client.from('portal_records').upsert({
             id: 'workspace_ext',
             scope: 'ext',
             payload: ext,
             updated_by: who,
             updated_at: now
-          }, { onConflict: 'id' });
+          }, { onConflict: 'id' }));
 
-          if (ext.clientProfiles && typeof ext.clientProfiles === 'object') {
+          if (isSuper && ext.clientProfiles && typeof ext.clientProfiles === 'object') {
             var clientRows = Object.keys(ext.clientProfiles).map(function (clientName) {
               var cl = ext.clientProfiles[clientName];
               return {
-                id: String(cl.id || clientName.toLowerCase().replace(/[^a-z0-9]+/g, '-')),
+                id: String(cl.id || clientName.toLowerCase().replace(/[^a-z0-9]+/g, '')),
                 name: cl.name || clientName,
                 email: cl.email || '',
                 phone: cl.phone || '',
@@ -1029,7 +1196,7 @@
                 updated_at: now
               };
             });
-            if (clientRows.length) await state.client.from('clients').upsert(clientRows, { onConflict: 'id' });
+            if (clientRows.length) track('clients', await state.client.from('clients').upsert(clientRows, { onConflict: 'id' }));
           }
 
           if (ext.data && Array.isArray(ext.data.rekomendasi) && ext.data.rekomendasi.length) {
@@ -1037,7 +1204,7 @@
               var b = window.PortalSchema ? window.PortalSchema.normalizeClientName(r.brand || r.klien || '') : (r.brand || r.klien || '');
               return {
                 id: String(r.id || ('rek-' + idx)),
-                client_id: String(r.client_id || b.toLowerCase().replace(/[^a-z0-9]+/g, '-')),
+                client_id: String(r.client_id || b.toLowerCase().replace(/[^a-z0-9]+/g, '')),
                 brand: b || 'Umum',
                 recommendation: String(r.rekomendasi || r.recommendation || '').slice(0, 1000),
                 rec_date: String(r.tanggal || r.rec_date || now).slice(0, 10),
@@ -1046,7 +1213,7 @@
                 updated_at: now
               };
             }).filter(function (r) { return r.recommendation; });
-            if (recRows.length) await state.client.from('client_recommendations').upsert(recRows, { onConflict: 'id' });
+            if (recRows.length) track('client_recommendations', await state.client.from('client_recommendations').upsert(recRows, { onConflict: 'id' }));
           }
 
           if (ext.data && Array.isArray(ext.data.monitoring) && ext.data.monitoring.length) {
@@ -1054,7 +1221,7 @@
               var b = window.PortalSchema ? window.PortalSchema.normalizeClientName(m.brand || m.klien || '') : (m.brand || m.klien || '');
               return {
                 id: String(m.id || ('mon-' + idx)),
-                client_id: String(m.client_id || b.toLowerCase().replace(/[^a-z0-9]+/g, '-')),
+                client_id: String(m.client_id || b.toLowerCase().replace(/[^a-z0-9]+/g, '')),
                 brand: b || 'Umum',
                 metric_name: String(m.metrik || m.metric_name || 'Metrik').slice(0, 160),
                 metric_value: String(m.nilai || m.metric_value || '').slice(0, 160),
@@ -1064,11 +1231,17 @@
                 updated_at: now
               };
             }).filter(function (m) { return m.metric_name; });
-            if (monRows.length) await state.client.from('client_monitoring').upsert(monRows, { onConflict: 'id' });
+            if (monRows.length) track('client_monitoring', await state.client.from('client_monitoring').upsert(monRows, { onConflict: 'id' }));
           }
         }
       }
 
+      if (errors.length) {
+        state.syncState = 'error';
+        state.lastError = errors[0];
+        emit();
+        return false;
+      }
       state.syncState = 'synced';
       state.lastSyncAt = now;
       state.lastError = '';
@@ -1079,16 +1252,28 @@
       state.lastError = err && err.message ? err.message : 'Gagal mengirim data ke Supabase';
       emit();
       return false;
+    } finally {
+      _syncInFlight = false;
+      _lastLocalMutationAt = Date.now();
     }
   }
 
   async function deleteRemoteRecord(table, col, value) {
-    if (!state.client || !state.user || !table || !col || value === undefined || value === null) return false;
+    if (!state.client || !state.user || !table || !col || value === undefined || value === null) {
+      return { ok: false, error: 'Sesi Supabase belum aktif.' };
+    }
+    _lastLocalMutationAt = Date.now();
     try {
-      await state.client.from(table).delete().eq(col, value);
-      return true;
+      var q = state.client.from(table).delete();
+      q = (col === 'email') ? q.ilike(col, String(value).trim()) : q.eq(col, value);
+      var r = await q;
+      if (r && r.error) {
+        state.lastError = r.error.message || 'Gagal menghapus data dari database.';
+        return { ok: false, error: state.lastError };
+      }
+      return { ok: true };
     } catch (e) {
-      return false;
+      return { ok: false, error: (e && e.message) || 'Gagal menghapus data dari database.' };
     }
   }
 
@@ -1110,12 +1295,17 @@
       var changedExt = false;
 
       if (data.tpShared && typeof data.tpShared === 'object' && Object.keys(data.tpShared).length) {
-        ['scheduledPosts', 'postMetrics', 'liveSessions', 'kolCampaigns', 'designAssets', 'materials', 'incidentTickets', 'uploads', 'brandFollowers', 'appUsers', 'systemConfigs'].forEach(function (k) {
-          if (data.tpShared[k] !== undefined) {
-            tpLocal[k] = data.tpShared[k];
-            changedTp = true;
-          }
-        });
+        var srvTpTs = Date.parse(data.tpShared._updatedAt || '') || 0;
+        var locTpTs = Date.parse(tpLocal._updatedAt || '') || 0;
+        if (!locTpTs || srvTpTs >= locTpTs) {
+          ['scheduledPosts', 'postMetrics', 'liveSessions', 'kolCampaigns', 'kolDetails', 'designAssets', 'materials', 'incidentTickets', 'uploads', 'brandFollowers', 'appUsers', 'systemConfigs', 'plannerConfig', 'accountRisk', 'claimRules', 'commentThreads', 'activityLogs'].forEach(function (k) {
+            if (data.tpShared[k] !== undefined) {
+              tpLocal[k] = data.tpShared[k];
+              changedTp = true;
+            }
+          });
+          if (data.tpShared._updatedAt) tpLocal._updatedAt = data.tpShared._updatedAt;
+        }
       }
       if (tpLocal.systemConfigs && Array.isArray(tpLocal.systemConfigs.navOrder) && tpLocal.systemConfigs.navOrder.indexOf('visit') === -1) {
         var svIdx = tpLocal.systemConfigs.navOrder.indexOf('kalender');
@@ -1124,15 +1314,20 @@
         changedTp = true;
       }
       if (data.extShared && typeof data.extShared === 'object' && Object.keys(data.extShared).length) {
-        ['clientProfiles', 'employees', 'suratList', 'pph21', 'clientSalaries', 'payments', 'data'].forEach(function (k) {
-          if (data.extShared[k] !== undefined) {
-            extLocal[k] = data.extShared[k];
-            changedExt = true;
-          }
-        });
+        var srvExtTs = Date.parse(data.extShared._updatedAt || '') || 0;
+        var locExtTs = Date.parse(extLocal._updatedAt || '') || 0;
+        if (!locExtTs || srvExtTs >= locExtTs) {
+          ['clientProfiles', 'customClients', 'employees', 'letters', 'pph', 'clientSalaries', 'payments', 'pay', 'keu', 'status', 'sources', 'data'].forEach(function (k) {
+            if (data.extShared[k] !== undefined) {
+              extLocal[k] = data.extShared[k];
+              changedExt = true;
+            }
+          });
+          if (data.extShared._updatedAt) extLocal._updatedAt = data.extShared._updatedAt;
+        }
       }
 
-      if (Array.isArray(data.sbCal) && data.sbCal.length) {
+      if (Array.isArray(data.sbCal)) {
         tpLocal.scheduledPosts = data.sbCal.map(function (c) {
           var fbNote = c.client_feedback_note || c.client_revision_note || '';
           var platformsArr = window.PortalSchema
@@ -1175,7 +1370,7 @@
         changedTp = true;
       }
 
-      if (Array.isArray(data.sbAssets) && data.sbAssets.length) {
+      if (Array.isArray(data.sbAssets)) {
         tpLocal.uploads = data.sbAssets.map(function (m) {
           var p = m.payload && typeof m.payload === 'object' ? m.payload : {};
           return Object.assign({}, p, {
@@ -1208,8 +1403,10 @@
         changedTp = true;
       }
 
-      if (Array.isArray(data.sbIncidents) && data.sbIncidents.length) {
+      if (Array.isArray(data.sbIncidents)) {
         tpLocal.incidentTickets = data.sbIncidents.map(function (inc) {
+          var analysisTxt = inc.analysis || '';
+          var evUrl = inc.evidence_url || '';
           return {
             id: inc.id,
             client_id: inc.client_id || '',
@@ -1219,8 +1416,10 @@
             category: inc.category || 'human_error',
             platform: inc.platform || '',
             sessionDate: inc.session_date ? String(inc.session_date).slice(0, 10) : '',
-            analysis: inc.analysis || '',
-            evidence_url: inc.evidence_url || '',
+            analysis: analysisTxt,
+            picAnalysis: analysisTxt,
+            evidence_url: evUrl,
+            evidencePreviewUrl: evUrl,
             severity: inc.severity || 'medium',
             status: inc.status || 'open',
             handoverRequested: Boolean(inc.handover_requested),
@@ -1233,11 +1432,12 @@
         changedTp = true;
       }
 
-      if (Array.isArray(data.sbClients) && data.sbClients.length) {
-        extLocal.clientProfiles = extLocal.clientProfiles || {};
+      if (Array.isArray(data.sbClients)) {
+        var nextProfiles = {};
+        var nextCustom = [];
         data.sbClients.forEach(function (cl) {
           var cName = window.PortalSchema ? window.PortalSchema.normalizeClientName(cl.name) : cl.name;
-          extLocal.clientProfiles[cName] = {
+          nextProfiles[cName] = {
             id: cl.id,
             name: cName,
             email: cl.email || '',
@@ -1254,12 +1454,17 @@
             payroll_acc_by: cl.payroll_acc_by || '',
             payroll_acc_at: cl.payroll_acc_at || ''
           };
+          if (nextCustom.indexOf(cName) === -1) nextCustom.push(cName);
         });
+        extLocal.clientProfiles = nextProfiles;
+        extLocal.customClients = nextCustom;
+        extLocal._cloudHydrated = true;
         changedExt = true;
       }
 
-      if (Array.isArray(data.sbUsers) && data.sbUsers.length) {
-        tpLocal.appUsers = data.sbUsers;
+      if (Array.isArray(data.sbUsers)) {
+        tpLocal.appUsers = data.sbUsers.map(function (u) { return hydrateUserMultiClient(u, null, null); });
+        tpLocal._cloudHydrated = true;
         changedTp = true;
       }
 
@@ -1270,7 +1475,9 @@
         changedTp = true;
       }
       if (Array.isArray(data.visitSchedules)) {
-        tpLocal.visitSchedules = data.visitSchedules;
+        tpLocal.visitSchedules = data.visitSchedules.map(function (v) {
+          return Object.assign({}, v, { status: normVisitStatus(v.status) });
+        });
         changedTp = true;
       }
       if (Array.isArray(data.documentValidations)) {
@@ -1377,51 +1584,75 @@
     }
   }
 
+  function buildSharedPayload(scope) {
+    var payload = { scope: scope || 'all' };
+    if (!scope || scope === 'tp') {
+      var tp = safeParseStorage('muda_tp_v5');
+      if (tp && typeof tp === 'object') {
+        payload.tp = {
+          scheduledPosts: tp.scheduledPosts,
+          visitSchedules: tp.visitSchedules,
+          postMetrics: tp.postMetrics,
+          liveSessions: tp.liveSessions,
+          kolCampaigns: tp.kolCampaigns,
+          kolDetails: tp.kolDetails,
+          designAssets: tp.designAssets,
+          materials: tp.materials,
+          incidentTickets: tp.incidentTickets,
+          uploads: tp.uploads,
+          brandFollowers: tp.brandFollowers,
+          systemConfigs: tp.systemConfigs,
+          plannerConfig: tp.plannerConfig,
+          accountRisk: tp.accountRisk,
+          claimRules: tp.claimRules,
+          commentThreads: tp.commentThreads,
+          activityLogs: tp.activityLogs,
+          workspaceChats: tp.workspaceChats,
+          documentValidations: tp.documentValidations,
+          userSignatures: tp.userSignatures
+        };
+      }
+    }
+    if (!scope || scope === 'ext') {
+      var ext = safeParseStorage('muda_ext_v1');
+      if (ext && typeof ext === 'object') {
+        payload.ext = {
+          clientProfiles: ext.clientProfiles,
+          customClients: ext.customClients,
+          employees: ext.employees,
+          letters: ext.letters,
+          pph: ext.pph,
+          payments: ext.payments,
+          pay: ext.pay,
+          keu: ext.keu,
+          status: ext.status,
+          sources: ext.sources,
+          clientSalaries: ext.clientSalaries,
+          data: ext.data
+        };
+      }
+    }
+    return payload;
+  }
+
   async function pushSharedToServer(scope) {
     try {
       var hdrs = buildAuthHeaders();
       if (!hdrs['X-Portal-User'] && !hdrs.Authorization) return false;
-      var payload = { scope: scope || 'all' };
-      if (!scope || scope === 'tp') {
-        var tp = safeParseStorage('muda_tp_v5');
-        if (tp && typeof tp === 'object') {
-          payload.tp = {
-            scheduledPosts: tp.scheduledPosts,
-            visitSchedules: tp.visitSchedules,
-            postMetrics: tp.postMetrics,
-            liveSessions: tp.liveSessions,
-            kolCampaigns: tp.kolCampaigns,
-            designAssets: tp.designAssets,
-            materials: tp.materials,
-            incidentTickets: tp.incidentTickets,
-            uploads: tp.uploads,
-            brandFollowers: tp.brandFollowers,
-            appUsers: tp.appUsers,
-            systemConfigs: tp.systemConfigs,
-            workspaceChats: tp.workspaceChats,
-            documentValidations: tp.documentValidations,
-            userSignatures: tp.userSignatures
-          };
-        }
-      }
-      if (!scope || scope === 'ext') {
-        var ext = safeParseStorage('muda_ext_v1');
-        if (ext && typeof ext === 'object') {
-          payload.ext = {
-            clientProfiles: ext.clientProfiles,
-            employees: ext.employees,
-            suratList: ext.suratList,
-            pph21: ext.pph21,
-            clientSalaries: ext.clientSalaries,
-            data: ext.data
-          };
-        }
-      }
-      await fetch('/api/portal-sync', {
+      var payload = buildSharedPayload(scope);
+      _lastLocalMutationAt = Date.now();
+      var res = await fetch('/api/portal-sync', {
         method: 'POST',
         headers: Object.assign({ 'Content-Type': 'application/json' }, hdrs),
         body: JSON.stringify(payload)
       });
+      if (!res.ok) {
+        var errJson = await res.json().catch(function () { return {}; });
+        state.lastError = (errJson && errJson.error) || ('Sync gagal (HTTP ' + res.status + ')');
+        state.syncState = 'error';
+        emit();
+        return false;
+      }
       broadcastLocalTab(scope || 'portal');
       return true;
     } catch (e) {
@@ -1429,15 +1660,29 @@
     }
   }
 
+  async function flushSync(scopeOverride) {
+    clearTimeout(_syncTimer);
+    _syncTimer = null;
+    var sc = scopeOverride || _pendingSyncScope || null;
+    _pendingSyncScope = null;
+    _lastLocalMutationAt = Date.now();
+    var okCloud = true;
+    if (state.client && state.user) {
+      okCloud = await pushWorkspaceToCloud(sc);
+    }
+    var okServer = await pushSharedToServer(sc);
+    return okCloud && okServer;
+  }
+
   function queueSync(scope) {
     if (_isApplyingRemote) return;
+    _lastLocalMutationAt = Date.now();
+    if (!_pendingSyncScope) _pendingSyncScope = scope || null;
+    else if (_pendingSyncScope !== scope) _pendingSyncScope = null; // both scopes dirty
     clearTimeout(_syncTimer);
     _syncTimer = setTimeout(function () {
-      if (state.client && state.user) {
-        pushWorkspaceToCloud(scope);
-      }
-      pushSharedToServer(scope);
-    }, 550);
+      flushSync().catch(function () {});
+    }, 350);
   }
 
   async function uploadMediaToBucket(file, folder) {
@@ -1869,7 +2114,7 @@
       pic_name: String(rec.pic_name || rec.pic || '').slice(0, 120),
       pic_email: String(rec.pic_email || (state.user && state.user.email) || '').slice(0, 160),
       purpose: String(rec.purpose || rec.tujuan || 'Kunjungan & Pengambilan Konten').slice(0, 300),
-      status: window.PortalSchema ? window.PortalSchema.normalizeCalStatus(rec.status || 'YELLOW') : 'YELLOW',
+      status: normVisitStatus(rec.status || 'TERJADWAL'),
       notes: String(rec.notes || rec.catatan || '').slice(0, 500),
       updated_at: new Date().toISOString()
     };
@@ -2121,17 +2366,98 @@
     return true;
   }
 
+  async function apiJsonRequest(url, method, body) {
+    _lastLocalMutationAt = Date.now();
+    try {
+      var opts = {
+        method: method || 'GET',
+        cache: 'no-store',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, buildAuthHeaders())
+      };
+      if (body !== undefined && method !== 'GET') opts.body = JSON.stringify(body);
+      var res = await fetch(url, opts);
+      var data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        return {
+          ok: false,
+          status: res.status,
+          error: (data && data.error) || ('Permintaan gagal (HTTP ' + res.status + ')')
+        };
+      }
+      return Object.assign({ ok: true, status: res.status }, data);
+    } catch (err) {
+      return { ok: false, status: 0, error: (err && err.message) || 'Koneksi ke server gagal.' };
+    }
+  }
+
+  async function adminListUsers() {
+    return apiJsonRequest('/api/admin/users', 'GET');
+  }
+  async function adminCreateUser(payload) {
+    var out = await apiJsonRequest('/api/admin/users', 'POST', payload);
+    if (out.ok) broadcastLocalTab('app_users');
+    return out;
+  }
+  async function adminUpdateUser(idOrEmail, payload) {
+    var out = await apiJsonRequest('/api/admin/users/' + encodeURIComponent(String(idOrEmail || '')), 'PATCH', payload);
+    if (out.ok) broadcastLocalTab('app_users');
+    return out;
+  }
+  async function adminDeleteUser(idOrEmail) {
+    var out = await apiJsonRequest('/api/admin/users/' + encodeURIComponent(String(idOrEmail || '')), 'DELETE');
+    if (out.ok) broadcastLocalTab('app_users');
+    return out;
+  }
+  async function updateMyProfile(payload) {
+    var out = await apiJsonRequest('/api/profile/me', 'PATCH', payload);
+    if (out.ok) broadcastLocalTab('app_users');
+    return out;
+  }
+  async function listClients() {
+    return apiJsonRequest('/api/clients', 'GET');
+  }
+  async function createClient(payload) {
+    var out = await apiJsonRequest('/api/clients', 'POST', payload);
+    if (out.ok) broadcastLocalTab('clients');
+    return out;
+  }
+  async function updateClient(id, payload) {
+    var out = await apiJsonRequest('/api/clients/' + encodeURIComponent(String(id || '')), 'PATCH', payload);
+    if (out.ok) broadcastLocalTab('clients');
+    return out;
+  }
+  async function deleteClient(id) {
+    var out = await apiJsonRequest('/api/clients/' + encodeURIComponent(String(id || '')), 'DELETE');
+    if (out.ok) broadcastLocalTab('clients');
+    return out;
+  }
+  async function saveCalendarItem(payload) {
+    var out = await apiJsonRequest('/api/content-calendar', 'POST', payload);
+    if (out.ok) broadcastLocalTab('content_calendar');
+    return out;
+  }
+  async function deleteCalendarItem(id) {
+    var out = await apiJsonRequest('/api/content-calendar/' + encodeURIComponent(String(id || '')), 'DELETE');
+    if (out.ok) broadcastLocalTab('content_calendar');
+    return out;
+  }
+
   function startMultiDevicePolling() {
     if (_pollTimer) return;
     var runSync = function () {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      syncSharedFromServer('poll').catch(function () {});
+      if (_syncInFlight || Date.now() - _lastLocalMutationAt < 2000) return;
+      if (_realtimeHealthy && state.client && state.user) return;
+      if (state.client && state.user) {
+        syncFromCloud().catch(function () {});
+      } else {
+        syncSharedFromServer('poll').catch(function () {});
+      }
       fetchFrontCms().catch(function () {});
     };
-    _pollTimer = setInterval(runSync, 12000);
-    window.addEventListener('focus', runSync);
-    document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState === 'visible') runSync();
+    _pollTimer = setInterval(runSync, 45000);
+    window.addEventListener('focus', function () {
+      if (!_realtimeHealthy) runSync();
     });
   }
 
@@ -2150,7 +2476,19 @@
     syncSharedFromServer: syncSharedFromServer,
     pushWorkspaceToCloud: pushWorkspaceToCloud,
     pushSharedToServer: pushSharedToServer,
+    flushSync: flushSync,
     deleteRemoteRecord: deleteRemoteRecord,
+    adminListUsers: adminListUsers,
+    adminCreateUser: adminCreateUser,
+    adminUpdateUser: adminUpdateUser,
+    adminDeleteUser: adminDeleteUser,
+    updateMyProfile: updateMyProfile,
+    listClients: listClients,
+    createClient: createClient,
+    updateClient: updateClient,
+    deleteClient: deleteClient,
+    saveCalendarItem: saveCalendarItem,
+    deleteCalendarItem: deleteCalendarItem,
     upsertFinanceRecord: upsertFinanceRecord,
     deleteFinanceRecord: deleteFinanceRecord,
     upsertKolDetails: upsertKolDetails,

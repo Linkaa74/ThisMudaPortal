@@ -12,6 +12,7 @@ export type Database = {
       app_users: {
         Row: {
           id: string
+          auth_user_id: string | null
           email: string
           name: string
           full_name: string
@@ -21,16 +22,20 @@ export type Database = {
           role: string
           portal_role_id: string
           client_id: string
+          client_ids: Json
           brand: string | null
+          brands: Json
           position_title: string | null
           wa_number: string
           allowed_submenus: Json
           active: boolean
+          version: number
           created_at: string
           updated_at: string
         }
         Insert: {
           id?: string
+          auth_user_id?: string | null
           email: string
           name: string
           full_name?: string
@@ -40,16 +45,20 @@ export type Database = {
           role: string
           portal_role_id?: string
           client_id?: string
+          client_ids?: Json
           brand?: string | null
+          brands?: Json
           position_title?: string | null
           wa_number?: string
           allowed_submenus?: Json
           active?: boolean
+          version?: number
           created_at?: string
           updated_at?: string
         }
         Update: {
           id?: string
+          auth_user_id?: string | null
           email?: string
           name?: string
           full_name?: string
@@ -59,13 +68,37 @@ export type Database = {
           role?: string
           portal_role_id?: string
           client_id?: string
+          client_ids?: Json
           brand?: string | null
+          brands?: Json
           position_title?: string | null
           wa_number?: string
           allowed_submenus?: Json
           active?: boolean
+          version?: number
           created_at?: string
           updated_at?: string
+        }
+        Relationships: []
+      }
+      user_clients: {
+        Row: {
+          id: string
+          user_id: string
+          client_id: string
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          user_id: string
+          client_id: string
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          user_id?: string
+          client_id?: string
+          created_at?: string
         }
         Relationships: []
       }
@@ -979,8 +1012,14 @@ export type Database = {
     Views: { [_ in never]: never }
     Functions: {
       is_super_admin: { Args: Record<PropertyKey, never>; Returns: boolean }
+      is_active_app_user: { Args: Record<PropertyKey, never>; Returns: boolean }
+      is_active_staff: { Args: Record<PropertyKey, never>; Returns: boolean }
+      is_client_user: { Args: Record<PropertyKey, never>; Returns: boolean }
       current_client_brand: { Args: Record<PropertyKey, never>; Returns: string }
       current_client_id: { Args: Record<PropertyKey, never>; Returns: string }
+      user_assigned_client_ids: { Args: Record<PropertyKey, never>; Returns: string[] }
+      user_assigned_brands: { Args: Record<PropertyKey, never>; Returns: string[] }
+      can_access_brand: { Args: { target_brand: string; target_client_id?: string }; Returns: boolean }
       is_super_admin_or_secretary: { Args: Record<PropertyKey, never>; Returns: boolean }
     }
     Enums: { [_ in never]: never }

@@ -20,13 +20,18 @@ function tpNormClientName(v) {
   return /^nea\s*beauty$/i.test(s) ? 'Nea Beauty' : s
 }
 function tpClientNames() {
-  const out = [...TP_BRANDS]
+  const out = []
+  let cloudHydrated = false
   try {
     if (typeof EXT !== 'undefined' && EXT) {
-      ;(EXT.customClients || []).forEach((c) => { const n = tpNormClientName(c); if (n && !out.includes(n)) out.push(n) })
+      cloudHydrated = Boolean(EXT._cloudHydrated)
       Object.keys(EXT.clientProfiles || {}).forEach((c) => { const n = tpNormClientName(c); if (n && !out.includes(n)) out.push(n) })
+      ;(EXT.customClients || []).forEach((c) => { const n = tpNormClientName(c); if (n && !out.includes(n)) out.push(n) })
     }
   } catch (e) { /* abaikan saat inisialisasi awal */ }
+  if (!cloudHydrated) {
+    TP_BRANDS.forEach((b) => { if (!out.includes(b)) out.push(b) })
+  }
   return out
 }
 const TP_LIVE_PLAT = ['TikTok Live', 'Shopee Live']
@@ -48,26 +53,26 @@ const TP_KLIEN_DESC = 'Memantau kinerja klien sendiri, menulis target dan arahan
 /* Hak akses per jabatan */
 /* Setiap PIC mengelola datanya sendiri (pic_email). Direktur (SUPER_ADMIN) melihat semua. Klien melihat data klien sendiri. */
 const TP_CAPS = {
-  konten: ['pic_konten'],
-  followers: ['pic_konten'],
-  uploadVideo: ['pic_konten', 'talent_video'],
+  konten: ['direktur', 'pic_konten'],
+  followers: ['direktur', 'pic_konten'],
+  uploadVideo: ['direktur', 'pic_konten', 'talent_video'],
   uploads: ['direktur', 'manajer', 'pic_konten', 'pic_desain', 'talent_video', 'admin_handling'],
-  materi: ['pic_desain'],
-  live: ['pic_live'],
-  kol: ['pic_kol'],
-  incident: ['pic_live'],
-  risk: ['manajer'],
+  materi: ['direktur', 'pic_desain'],
+  live: ['direktur', 'pic_live'],
+  kol: ['direktur', 'pic_kol'],
+  incident: ['direktur', 'pic_live'],
+  risk: ['direktur', 'manajer'],
   kalender: ['direktur', 'manajer', 'admin_handling', 'pic_konten', 'pic_live', 'talent_video', 'pic_kol', 'pic_desain', 'pic_mc', 'klien'],
   plannerShare: ['direktur', 'manajer', 'admin_handling', 'pic_konten', 'pic_live', 'talent_video', 'pic_kol', 'pic_desain', 'pic_mc'],
   visit: ['direktur', 'manajer', 'admin_handling', 'pic_konten', 'pic_live', 'talent_video', 'pic_kol', 'pic_desain', 'pic_mc'],
   infoclient: ['direktur', 'pic_mc', 'klien'],
   chat: ['direktur', 'sekretaris', 'manajer', 'pic_konten', 'pic_desain', 'pic_live', 'talent_video', 'pic_kol', 'pic_mc', 'admin_handling', 'klien'],
   validasi: ['direktur', 'sekretaris', 'manajer', 'pic_konten', 'pic_desain', 'pic_live', 'talent_video', 'pic_kol', 'pic_mc', 'admin_handling'],
-  talentVideo: ['talent_video'],
+  talentVideo: ['direktur', 'talent_video'],
   plannerConfig: ['direktur', 'manajer'],
   adminSettings: ['direktur'],
   annualRefresh: ['direktur'],
-  claimAdd: ['manajer'],
+  claimAdd: ['direktur', 'manajer'],
   approve: ['klien'],
   client: ['klien'],
   export: ['direktur', 'sekretaris', 'pic_konten', 'pic_live', 'pic_kol', 'pic_mc', 'klien'],
@@ -248,7 +253,7 @@ function tpLoad() {
         if (!Array.isArray(d.workspaceChats)) d.workspaceChats = []
         if (!Array.isArray(d.documentValidations)) d.documentValidations = []
         if (!Array.isArray(d.userSignatures)) d.userSignatures = []
-        if (!Array.isArray(d.appUsers) || !d.appUsers.length) d.appUsers = tpDefaultAppUsers()
+        if (!Array.isArray(d.appUsers) || (!d.appUsers.length && !d._cloudHydrated)) d.appUsers = tpDefaultAppUsers()
         if (!d.systemConfigs || typeof d.systemConfigs !== 'object') d.systemConfigs = tpDefaultSystemConfigs()
         if (!Array.isArray(d.systemConfigs.navOrder) || !d.systemConfigs.navOrder.length) {
           d.systemConfigs.navOrder = tpDefaultSystemConfigs().navOrder.slice()
@@ -271,6 +276,8 @@ function tpLoad() {
         })
         d.appUsers.forEach((u) => {
           if (u && u.brand) u.brand = tpNormClientName(u.brand)
+          if (u && !Array.isArray(u.brands)) u.brands = u.brand ? [u.brand] : []
+          if (u && !Array.isArray(u.client_ids)) u.client_ids = u.client_id ? [u.client_id] : []
           if (u && String(u.email || '').toLowerCase() === 'ariqoh@direktur.id') {
             if (!u.full_name) u.full_name = 'Ariqoh Salma'
             if (!u.employee_id) u.employee_id = 'MG-DIR-001'
