@@ -141,15 +141,20 @@ create trigger trg_app_users_protect_last_super_admin
   for each row execute function public.protect_last_super_admin();
 
 -- 5. Database-level privilege escalation guard for direct PostgREST self-profile updates
+-- Must be SECURITY INVOKER so current_user reflects the calling role (authenticated vs service_role/postgres)
 create or replace function public.guard_app_user_self_update()
 returns trigger
 language plpgsql
-security definer
+security invoker
 set search_path = public
 as $$
+declare
+  jwt_role text := lower(coalesce(nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role', ''));
 begin
-  -- Service role / postgres superuser / active SUPER_ADMIN may update privileged columns
-  if current_user in ('postgres', 'service_role', 'supabase_admin') or public.is_super_admin() then
+  -- Service role / postgres superuser (when not acting as an authenticated JWT user) or active SUPER_ADMIN may update privileged columns
+  if (current_user in ('postgres', 'service_role', 'supabase_admin') and jwt_role <> 'authenticated')
+    or public.is_super_admin()
+  then
     return new;
   end if;
 
