@@ -2074,7 +2074,7 @@ function tpNoBrandNotice() {
     <p class="tp-sub">Akun Anda belum dihubungkan ke klien. Tim Muda Group akan menghubungkannya. Sampai saat itu tidak ada data yang ditampilkan.</p>
   </div></main></div>`
 }
-function tpRefresh() {
+function tpRefresh(opts) {
   const root = $('#tp-root'); if (!root) return
   if (root.querySelector('.tp-roles')) { root.outerHTML = tpRolePage(); return }
   const y = window.scrollY
@@ -2097,19 +2097,23 @@ function tpRefresh() {
   const a = document.activeElement
   const sig = a && root.contains(a) ? { id: a.id || '', act: a.dataset.tpAct || '', did: a.dataset.id || '' } : null
   Object.assign(root.dataset, { size: TP_PREFS.size, font: TP_PREFS.font, accent: TP_PREFS.accent, contrast: TP_PREFS.contrast, density: TP_PREFS.density, motion: TP_PREFS.motion })
-  root.innerHTML = tpShell()
+  const didPartial = !(opts && opts.full) && typeof window.tpUpdateShellInPlace === 'function' && window.tpUpdateShellInPlace()
+  if (!didPartial) {
+    root.innerHTML = tpShell()
+    const nextSide = $('#tp-side'); if (nextSide) nextSide.scrollTop = sideTop
+  }
   if (TP_UI.tab === 'validasi' && typeof window.tpInitSignaturePad === 'function') window.tpInitSignaturePad()
+  if ((TP_UI.tab === 'performa' || TP_UI.tab === 'livetalent' || TP_UI.tab === 'portofolio') && typeof drawPicCharts === 'function') drawPicCharts()
   tpApplyPrefs()
-  const nextSide = $('#tp-side'); if (nextSide) nextSide.scrollTop = sideTop
   const nextPanel = $('#tp-panel'); if (nextPanel) nextPanel.scrollTop = panelTop
   const nextCal = root.querySelector('.tp-cal-scroll'); if (nextCal) nextCal.scrollLeft = calLeft
   const nextTbl = root.querySelector('.tp-table-wrap'); if (nextTbl) nextTbl.scrollLeft = tblLeft
   let target = null
-  if (sig) {
+  if (sig && (!didPartial || !document.activeElement || !root.contains(document.activeElement))) {
     if (sig.id) target = document.getElementById(sig.id)
     if (!target && sig.act) target = root.querySelector(`[data-tp-act="${sig.act}"]${sig.did ? `[data-id="${sig.did}"]` : ''}`)
+    if (target) target.focus({ preventScroll: true })
   }
-  target && target.focus({ preventScroll: true })
   window.scrollTo({ top: y, behavior: 'instant' })
   if (typeof TP_HELP_UI !== 'undefined' && TP_HELP_UI.open && typeof tpHelpRender === 'function') tpHelpRender()
 }

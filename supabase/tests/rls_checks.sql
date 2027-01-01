@@ -70,6 +70,7 @@ select pg_temp.ok('Unregistered authenticated user cannot read clients', pg_temp
 select pg_temp.ok('Unregistered authenticated user cannot read app_users', pg_temp.cnt('authenticated','stranger@evil.id','select 1 from app_users') = 0);
 select pg_temp.ok('Client A sees own chat room & global', pg_temp.cnt('authenticated','clienta@test.id',$$select 1 from workspace_chats where id in ('ch-a','ch-g')$$) = 2);
 select pg_temp.ok('Client A cannot see Client B chat room', pg_temp.cnt('authenticated','clienta@test.id',$$select 1 from workspace_chats where id='ch-b'$$) = 0);
+select pg_temp.ok('Multi-client user sees both BrandA and BrandB chat rooms', pg_temp.cnt('authenticated','clientmulti@test.id',$$select 1 from workspace_chats where id in ('ch-a','ch-b','ch-g')$$) = 3);
 select pg_temp.ok('PIC cannot read Director signature', pg_temp.cnt('authenticated','pic1@test.id',$$select 1 from user_signatures where id='sig-dir'$$) = 0);
 select pg_temp.ok('PIC can read own signature', pg_temp.cnt('authenticated','pic1@test.id',$$select 1 from user_signatures where id='sig-pic'$$) = 1);
 select pg_temp.ok('Director can read all signatures', pg_temp.cnt('authenticated','ariqoh@direktur.id','select 1 from user_signatures') >= 2);

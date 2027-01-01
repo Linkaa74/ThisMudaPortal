@@ -47,19 +47,33 @@
   bindNav()
   addEventListener('resize', () => movePill(activeLink()), { passive: true })
 
-  /* spotlight kartu, cahaya hero, tilt 3D, tombol magnetik (delegasi: aman setelah render ulang) */
+  /* spotlight kartu, cahaya hero, tilt 3D, tombol magnetik (rAF-throttled agar bebas layout thrash) */
   if (FINE) {
-    addEventListener('pointermove', (e) => {
-      if (document.body.classList.contains('tp-mode')) return
+    let pmRaf = 0
+    let lastEv = null
+    const flushPointer = () => {
+      pmRaf = 0
+      const e = lastEv
+      if (!e || document.body.classList.contains('tp-mode')) return
       const t = e.target; if (!(t instanceof Element)) return
       const card = t.closest('.bento-card')
-      if (card) { const r = card.getBoundingClientRect(); card.style.setProperty('--mx', e.clientX - r.left + 'px'); card.style.setProperty('--my', e.clientY - r.top + 'px') }
       const hero = t.closest('.hero-surface')
-      if (hero) { const r = hero.getBoundingClientRect(); hero.style.setProperty('--gx', e.clientX - r.left + 'px'); hero.style.setProperty('--gy', e.clientY - r.top + 'px') }
-      const tl = t.closest('[data-tilt]')
-      if (tl && !RM) { const r = tl.getBoundingClientRect(); const x = (e.clientX - r.left) / r.width - .5, y = (e.clientY - r.top) / r.height - .5; tl.style.setProperty('--ry', (x * 7).toFixed(2) + 'deg'); tl.style.setProperty('--rx', (-y * 7).toFixed(2) + 'deg') }
-      const mg = t.closest('.fx-mag')
-      if (mg && !RM) { const r = mg.getBoundingClientRect(); mg.style.setProperty('--tx', ((e.clientX - r.left - r.width / 2) * .18).toFixed(1) + 'px'); mg.style.setProperty('--ty', ((e.clientY - r.top - r.height / 2) * .25).toFixed(1) + 'px') }
+      const tl = !RM ? t.closest('[data-tilt]') : null
+      const mg = !RM ? t.closest('.fx-mag') : null
+      if (!card && !hero && !tl && !mg) return
+      const rc = card ? card.getBoundingClientRect() : null
+      const rh = hero ? hero.getBoundingClientRect() : null
+      const rt = tl ? tl.getBoundingClientRect() : null
+      const rm = mg ? mg.getBoundingClientRect() : null
+      if (card && rc) { card.style.setProperty('--mx', e.clientX - rc.left + 'px'); card.style.setProperty('--my', e.clientY - rc.top + 'px') }
+      if (hero && rh) { hero.style.setProperty('--gx', e.clientX - rh.left + 'px'); hero.style.setProperty('--gy', e.clientY - rh.top + 'px') }
+      if (tl && rt) { const x = (e.clientX - rt.left) / rt.width - .5, y = (e.clientY - rt.top) / rt.height - .5; tl.style.setProperty('--ry', (x * 7).toFixed(2) + 'deg'); tl.style.setProperty('--rx', (-y * 7).toFixed(2) + 'deg') }
+      if (mg && rm) { mg.style.setProperty('--tx', ((e.clientX - rm.left - rm.width / 2) * .18).toFixed(1) + 'px'); mg.style.setProperty('--ty', ((e.clientY - rm.top - rm.height / 2) * .25).toFixed(1) + 'px') }
+    }
+    addEventListener('pointermove', (e) => {
+      if (document.body.classList.contains('tp-mode')) return
+      lastEv = e
+      if (!pmRaf) pmRaf = requestAnimationFrame(flushPointer)
     }, { passive: true })
     document.addEventListener('pointerout', (e) => {
       const el = e.target instanceof Element ? e.target.closest('[data-tilt],.fx-mag') : null
@@ -86,14 +100,14 @@
     requestAnimationFrame(step)
   }
 
-  /* reveal saat scroll (blur-fade bertahap) + count-up; dipasang ulang tiap render */
+  /* reveal saat scroll (GPU fade-slide bertahap) + count-up; dipasang ulang tiap render */
   const io = new IntersectionObserver((ents) => {
     ents.forEach((en) => {
       if (!en.isIntersecting) return
       const el = en.target; io.unobserve(el)
       requestAnimationFrame(() => el.classList.add('fx-in'))
       if (el.matches('[data-count]')) countUp(el)
-      setTimeout(() => el.classList.remove('fx-reveal', 'fx-in'), 1100 + (parseInt(el.style.getPropertyValue('--d')) || 0))
+      setTimeout(() => el.classList.remove('fx-reveal', 'fx-in'), 580 + (parseInt(el.style.getPropertyValue('--d')) || 0))
     })
   }, { threshold: 0.12, rootMargin: '0px 0px -6% 0px' })
   const SEL = '#app section h2, #app section .bento-card, #app section article, #app section [data-reveal], #app section form'

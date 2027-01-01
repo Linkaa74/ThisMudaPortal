@@ -142,6 +142,17 @@ function render() {
     service: () => serviceDetail(r.slug),
     portfolio: () => portfolioDetail(r.slug),
   }
+  const canSwapPortalInPlace = prevWasPortal && nextIsPortal && !!document.querySelector('#tp-root .tp-app #tp-panel') && typeof window.tpRefresh === 'function'
+  if (canSwapPortalInPlace) {
+    if (r.kind === 'picsec') {
+      TP_UI.tab = r.slug === 'performa' ? 'performa' : r.slug === 'portofolio' ? 'portofolio' : 'livetalent'
+    }
+    window.tpRefresh()
+    document.title = r.kind === 'pic' || r.kind === 'picsec' ? 'Portal PIC · Muda Group' : r.kind === 'klien' ? 'Dashboard Klien · Muda Group' : 'Muda Group · Agensi Pemasaran Digital'
+    if (r.kind === 'picsec') drawPicCharts()
+    return
+  }
+
   app.innerHTML = pages[r.kind]()
   const hasClientPlanner = !!document.querySelector('.tp-client-planner')
   document.body.classList.toggle('tp-mode', !!document.querySelector('.tp-app') || hasClientPlanner)

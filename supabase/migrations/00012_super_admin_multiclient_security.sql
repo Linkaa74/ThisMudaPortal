@@ -260,6 +260,24 @@ as $$
   );
 $$;
 
+create or replace function public.is_manager_or_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.app_users
+    where active = true
+      and role in ('SUPER_ADMIN', 'MANAJER_OPERASIONAL')
+      and (
+        (auth.uid() is not null and auth_user_id = auth.uid())
+        or (public.current_app_user_email() <> '' and lower(email) = public.current_app_user_email())
+      )
+  );
+$$;
+
 create or replace function public.is_client_user()
 returns boolean
 language sql
@@ -369,6 +387,35 @@ as $$
         (coalesce(target_client_id, '') <> '' and lower(target_client_id) = any(public.user_assigned_client_ids()))
         or (coalesce(target_brand, '') <> '' and lower(target_brand) = any(public.user_assigned_brands()))
         or (coalesce(target_brand, '') <> '' and lower(regexp_replace(target_brand, '[^a-zA-Z0-9]+', '', 'g')) = any(public.user_assigned_client_ids()))
+      )
+    );
+$$;
+
+create or replace function public.can_access_chat_room(p_room_id text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select
+    public.is_super_admin()
+    or public.is_active_staff()
+    or (
+      public.is_client_user()
+      and (
+        lower(coalesce(p_room_id, '')) in ('', 'global', '#global-tim')
+        or exists (
+          select 1
+          from unnest(public.user_assigned_client_ids() || public.user_assigned_brands()) as assigned
+          where coalesce(assigned, '') <> ''
+            and (
+              lower(regexp_replace(coalesce(p_room_id, ''), '^#?klien-', '', 'i')) =
+                lower(regexp_replace(assigned, '[^a-zA-Z0-9]+', '', 'g'))
+              or lower(regexp_replace(coalesce(p_room_id, ''), '[^a-zA-Z0-9]+', '', 'g')) =
+                'klien' || lower(regexp_replace(assigned, '[^a-zA-Z0-9]+', '', 'g'))
+            )
+        )
       )
     );
 $$;
@@ -541,29 +588,51 @@ create policy "media_assets_pic_or_admin_write" on public.media_assets
     or (public.is_active_staff() and lower(pic_email) = public.current_app_user_email())
   );
 
--- portal_records
+-- portal_records (preserve strict finance isolation for shared_ext_snapshot / workspace_ext)
 drop policy if exists "portal_records_read_write" on public.portal_records;
-create policy "portal_records_read_write" on public.portal_records
+drop policy if exists "portal_records_finance_only" on public.portal_records;
+drop policy if exists "portal_records_staff_or_owner" on public.portal_records;
+
+create policy "portal_records_finance_only" on public.portal_records
   for all to authenticated
   using (
-    public.is_super_admin()
-    or (
-      public.is_active_staff()
-      and (pic_email is null or lower(pic_email) = public.current_app_user_email())
-    )
-    or (
-      public.is_client_user()
-      and (
-        (brand is not null and public.can_access_brand(brand, ''))
-        or (pic_email is not null and lower(pic_email) = public.current_app_user_email())
+    (scope in ('ext_shared', 'ext') or id in ('shared_ext_snapshot', 'workspace_ext'))
+    and public.is_super_admin_or_secretary()
+  )
+  with check (
+    (scope in ('ext_shared', 'ext') or id in ('shared_ext_snapshot', 'workspace_ext'))
+    and public.is_super_admin_or_secretary()
+  );
+
+create policy "portal_records_staff_or_owner" on public.portal_records
+  for all to authenticated
+  using (
+    scope not in ('ext_shared', 'ext')
+    and id not in ('shared_ext_snapshot', 'workspace_ext')
+    and (
+      public.is_super_admin()
+      or (
+        public.is_active_staff()
+        and (pic_email is null or lower(pic_email) = public.current_app_user_email())
+      )
+      or (
+        public.is_client_user()
+        and (
+          (brand is not null and public.can_access_brand(brand, ''))
+          or (pic_email is not null and lower(pic_email) = public.current_app_user_email())
+        )
       )
     )
   )
   with check (
-    public.is_super_admin()
-    or (
-      public.is_active_staff()
-      and (pic_email is null or lower(pic_email) = public.current_app_user_email())
+    scope not in ('ext_shared', 'ext')
+    and id not in ('shared_ext_snapshot', 'workspace_ext')
+    and (
+      public.is_super_admin()
+      or (
+        public.is_active_staff()
+        and (pic_email is null or lower(pic_email) = public.current_app_user_email())
+      )
     )
   );
 
@@ -603,39 +672,43 @@ create policy "kol_details_write" on public.kol_details
   using (public.is_super_admin() or (public.is_active_staff() and public.can_access_brand(brand, '')))
   with check (public.is_super_admin() or (public.is_active_staff() and public.can_access_brand(brand, '')));
 
--- workspace_chats (active app users only; delete/edit own or SUPER_ADMIN)
+-- workspace_chats (room + multi-client + sender isolation)
 drop policy if exists "workspace_chats_auth_all" on public.workspace_chats;
+drop policy if exists "workspace_chats_select" on public.workspace_chats;
+drop policy if exists "workspace_chats_insert" on public.workspace_chats;
+drop policy if exists "workspace_chats_update" on public.workspace_chats;
+drop policy if exists "workspace_chats_delete" on public.workspace_chats;
 drop policy if exists "workspace_chats_active_read" on public.workspace_chats;
 drop policy if exists "workspace_chats_active_insert" on public.workspace_chats;
 drop policy if exists "workspace_chats_owner_or_admin_update" on public.workspace_chats;
 drop policy if exists "workspace_chats_owner_or_admin_delete" on public.workspace_chats;
 
-create policy "workspace_chats_active_read" on public.workspace_chats
+create policy "workspace_chats_select" on public.workspace_chats
   for select to authenticated
-  using (public.is_active_app_user());
+  using (public.can_access_chat_room(room_id));
 
-create policy "workspace_chats_active_insert" on public.workspace_chats
+create policy "workspace_chats_insert" on public.workspace_chats
   for insert to authenticated
   with check (
-    public.is_active_app_user()
+    public.can_access_chat_room(room_id)
     and lower(sender_email) = public.current_app_user_email()
   );
 
-create policy "workspace_chats_owner_or_admin_update" on public.workspace_chats
+create policy "workspace_chats_update" on public.workspace_chats
   for update to authenticated
   using (
-    public.is_super_admin()
+    public.is_manager_or_admin()
     or (public.is_active_app_user() and lower(sender_email) = public.current_app_user_email())
   )
   with check (
-    public.is_super_admin()
+    public.is_manager_or_admin()
     or (public.is_active_app_user() and lower(sender_email) = public.current_app_user_email())
   );
 
-create policy "workspace_chats_owner_or_admin_delete" on public.workspace_chats
+create policy "workspace_chats_delete" on public.workspace_chats
   for delete to authenticated
   using (
-    public.is_super_admin()
+    public.is_manager_or_admin()
     or (public.is_active_app_user() and lower(sender_email) = public.current_app_user_email())
   );
 
@@ -643,7 +716,7 @@ create policy "workspace_chats_owner_or_admin_delete" on public.workspace_chats
 drop policy if exists "document_validations_auth_read" on public.document_validations;
 create policy "document_validations_auth_read" on public.document_validations
   for select to authenticated
-  using (public.is_active_app_user());
+  using (public.is_super_admin_or_secretary() or public.is_active_staff());
 
 drop policy if exists "document_validations_staff_write" on public.document_validations;
 create policy "document_validations_staff_write" on public.document_validations

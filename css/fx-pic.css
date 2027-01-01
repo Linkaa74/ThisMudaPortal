@@ -17,23 +17,23 @@ html:has(body.tp-mode) { scrollbar-gutter: stable; scrollbar-width: thin; scroll
 }
 :is(html:has(body.tp-mode), #tp-side, .tp-scroll, .tp-table-wrap, .tp-cal-scroll, .tp-help-body, .tp-chat-stream)::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, currentColor 48%, transparent); background-clip: padding-box; }
 
-/* ===== Menu samping: hover & fokus yang lebih hidup ===== */
-.tp-nav-item { transition: background-color .22s ease, color .22s ease, transform .28s cubic-bezier(.22,1,.36,1), box-shadow .22s ease; }
-.tp-nav-item:hover { transform: translateX(3px); }
-.tp-nav-item:active { transform: translateX(1px) scale(.985); }
+/* ===== Menu samping: hover & fokus halus (pure GPU) ===== */
+.tp-nav-item { transition: background-color .16s ease, color .16s ease, border-color .16s ease, transform .22s cubic-bezier(.22,1,.36,1); }
+.tp-nav-item:hover { transform: translate3d(3px, 0, 0); }
+.tp-nav-item:active { transform: translate3d(1px, 0, 0) scale(.985); }
 
-/* ===== Panel: masuk halus saat pindah menu (diputar oleh fx-pic.js) ===== */
-@keyframes fxPanelIn { from { opacity: 0; transform: translateY(14px); filter: blur(5px); } to { opacity: 1; transform: none; filter: none; } }
-@keyframes fxNavPop  { from { opacity: .4; transform: translateX(-8px); } to { opacity: 1; transform: none; } }
-.fx-enter > * { animation: fxPanelIn .5s cubic-bezier(.22,1,.36,1) both; animation-delay: calc(var(--i, 0) * 45ms); }
-.fx-nav-in [aria-selected="true"] { animation: fxNavPop .4s cubic-bezier(.22,1,.36,1) both; }
+/* ===== Panel: masuk halus 60fps saat pindah menu (tanpa filter:blur yang membebani GPU) ===== */
+@keyframes fxPanelIn { from { opacity: 0; transform: translate3d(0, 10px, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
+@keyframes fxNavPop  { from { opacity: .65; transform: translate3d(-6px, 0, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
+.fx-enter > * { animation: fxPanelIn .26s cubic-bezier(.22,1,.36,1) both; animation-delay: calc(var(--i, 0) * 26ms); will-change: transform, opacity; }
+.fx-nav-in [aria-selected="true"] { animation: fxNavPop .22s cubic-bezier(.22,1,.36,1) both; }
 
-/* ===== Slide: masuk dari sisi yang sesuai arah (maju/mundur) ===== */
-@keyframes fxSlideNext { from { opacity: 0; transform: translateX(34px) scale(.985); filter: blur(5px); } to { opacity: 1; transform: none; filter: none; } }
-@keyframes fxSlidePrev { from { opacity: 0; transform: translateX(-34px) scale(.985); filter: blur(5px); } to { opacity: 1; transform: none; filter: none; } }
-#ups-stage img[alt^="Slide "], .tp-slider .tp-slide-card { animation: fxSlideNext .55s cubic-bezier(.22,1,.36,1) both; will-change: transform, opacity; }
+/* ===== Slide: masuk dari sisi yang sesuai arah (pure GPU transform + opacity) ===== */
+@keyframes fxSlideNext { from { opacity: 0; transform: translate3d(26px, 0, 0) scale(.992); } to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } }
+@keyframes fxSlidePrev { from { opacity: 0; transform: translate3d(-26px, 0, 0) scale(.992); } to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } }
+#ups-stage img[alt^="Slide "], .tp-slider .tp-slide-card { animation: fxSlideNext .32s cubic-bezier(.22,1,.36,1) both; will-change: transform, opacity; }
 html[data-fx-dir="prev"] #ups-stage img[alt^="Slide "], html[data-fx-dir="prev"] .tp-slider .tp-slide-card { animation-name: fxSlidePrev; }
-.tp-slider-count { transition: opacity .2s; }
+.tp-slider-count { transition: opacity .16s ease; }
 
 /* Carousel postingan: geser halus & berhenti rapi di setiap slide */
 [data-post-track], .post-track { scroll-behavior: smooth; scroll-snap-type: x mandatory; }

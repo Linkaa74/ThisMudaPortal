@@ -160,7 +160,7 @@ const tpSecondary = (act, label, icon, attrs = '') => `<button type="button" cla
 const tpFileBtn = (kind, label) => `<label class="tp-btn tp-btn--ghost tp-file">${ic('FileUp', 18)} ${label}<input type="file" class="tp-sr" accept=".xlsx,.xls,.csv" data-tp-import="${kind}"></label>`
 
 /* ---------- Kerangka: sidebar + konten ---------- */
-function tpShell() {
+function tpShellMeta() {
   const rawIds = tpNavIds()
   const ids = window.PortalSchema && typeof window.PortalSchema.canRoleAccessMenu === 'function'
     ? rawIds.filter((id) => window.PortalSchema.canRoleAccessMenu(TP_SESS, id))
@@ -178,6 +178,60 @@ function tpShell() {
     : { avatarUrl: '', name: who, roleOrNik: role, nik: '' }
   const displayName = curated.name || who
   const displaySub = curated.roleOrNik || role
+  const h = TP_HIST[TP_SESS.id] || { undo: [], redo: [] }
+  const curTitle = tpTitleOf(TP_UI.tab)
+  const navLabelsSig = ids.map((id) => `${id}:${tpTitleOf(id)}`).join(',')
+  const shellSig = `${tpRoleKey()}|${navLabelsSig}|${displayName}|${displaySub}|${curated.avatarUrl || ''}|${klien ? 1 : 0}`
+  return { ids, klien, role, curated, displayName, displaySub, h, curTitle, shellSig }
+}
+
+function tpPanelContent(meta) {
+  const m = meta || tpShellMeta()
+  const panels = { ...(typeof TP_EXT_PANELS !== 'undefined' ? TP_EXT_PANELS : {}), ringkasan: tpPanelHome, materi: tpPanelMateri, uploads: typeof tpPanelUploads === 'function' ? tpPanelUploads : () => tpEmpty('Memuat galeri unggahan...'), konten: tpPanelKonten, video: tpPanelVideo, live: tpPanelLive, kol: tpPanelKol, kalender: tpPanelKalender, visit: tpPanelVisit, aset: tpPanelAset, template: tpPanelTemplate, risiko: tpPanelRisk, performa: () => tpPanelAnalysis('performa'), livetalent: () => tpPanelAnalysis('live'), portofolio: () => tpPanelAnalysis('portofolio'), chat: tpPanelChat, validasi: tpPanelValidasi, riwayat: tpPanelLog, admin: tpPanelAdmin, pengaturan: tpPanelPengaturan }
+  const menuAllowed = !window.PortalSchema || typeof window.PortalSchema.canRoleAccessMenu !== 'function' || window.PortalSchema.canRoleAccessMenu(TP_SESS, TP_UI.tab)
+  const activePanelFn = menuAllowed ? (panels[TP_UI.tab] || (() => tpPanelCustomSub(TP_UI.tab))) : (panels[m.ids[0]] || tpPanelPengaturan)
+  const noFilterTabs = ['pengaturan', 'performa', 'livetalent', 'kalender', 'visit', 'template', 'admin', 'chat', 'validasi', 'infoclient', 'dataklien', 'pantau', 'bayar', 'pph', 'surat', 'karyawan']
+  return `
+        <p class="tp-page-kicker">${TP_UI.tab === 'ringkasan' ? 'Dashboard ' + esc(m.klien ? 'klien' : tpJobLabel()) : 'Halaman ' + esc(m.curTitle)}</p>
+        ${typeof tpAnnualNoticeHtml === 'function' ? tpAnnualNoticeHtml() : ''}
+        ${((typeof TP_EXT_NOFILTER !== 'undefined' && TP_EXT_NOFILTER.includes(TP_UI.tab)) || noFilterTabs.includes(TP_UI.tab) || String(TP_UI.tab).startsWith('sub-')) ? '' : tpGlobalFilters()}
+        ${activePanelFn()}`
+}
+
+window.tpUpdateShellInPlace = function () {
+  const root = $('#tp-root')
+  if (!root) return false
+  const appEl = root.querySelector('.tp-app')
+  const sideEl = root.querySelector('#tp-side')
+  const panelEl = root.querySelector('#tp-panel')
+  if (!appEl || !sideEl || !panelEl) return false
+  const meta = tpShellMeta()
+  if (appEl.dataset.shellSig !== meta.shellSig) return false
+  panelEl.innerHTML = tpPanelContent(meta)
+  const crumbStrong = root.querySelector('.tp-crumb strong')
+  if (crumbStrong) crumbStrong.textContent = meta.curTitle
+  sideEl.querySelectorAll('.tp-nav-item[data-tp-act="tab"]').forEach((btn) => {
+    const active = btn.dataset.id === TP_UI.tab
+    btn.setAttribute('aria-selected', String(active))
+    if (active) btn.setAttribute('aria-current', 'page')
+    else btn.removeAttribute('aria-current')
+  })
+  const undoBtn = root.querySelector('.tp-top [data-tp-act="undo"]')
+  if (undoBtn) {
+    undoBtn.disabled = !meta.h.undo.length
+    undoBtn.innerHTML = `${ic('Undo2', 16)} Batalkan (${meta.h.undo.length})`
+  }
+  const redoBtn = root.querySelector('.tp-top [data-tp-act="redo"]')
+  if (redoBtn) {
+    redoBtn.disabled = !meta.h.redo.length
+    redoBtn.innerHTML = `${ic('Redo2', 16)} Ulangi (${meta.h.redo.length})`
+  }
+  return true
+}
+
+function tpShell() {
+  const meta = tpShellMeta()
+  const { ids, klien, role, curated, displayName, displaySub, h, curTitle, shellSig } = meta
   const initials = displayName.split(/\s+/).slice(0, 2).map((w) => w[0] || '').join('').toUpperCase() || 'MG'
   const avatarHtml = curated.avatarUrl
     ? `<img class="tp-avatar tp-avatar-img" src="${esc(curated.avatarUrl)}" alt="${esc(displayName)}" loading="lazy" decoding="async">`
@@ -194,14 +248,8 @@ function tpShell() {
     const items = list.filter((id) => ids.includes(id)).map(item).join('')
     return items ? `<p class="tp-nav-h">${esc(g)}</p>${items}` : ''
   }).join('') + `<p class="tp-nav-h">Integrasi</p><a class="tp-tab tp-nav-item tp-nav-ext" href="${esc(metaBizUrl)}" target="_blank" rel="noopener noreferrer">${ic('ExternalLink', 18)}<span>Meta Business</span></a>`
-  const h = TP_HIST[TP_SESS.id] || { undo: [], redo: [] }
-  const panels = { ...(typeof TP_EXT_PANELS !== 'undefined' ? TP_EXT_PANELS : {}), ringkasan: tpPanelHome, materi: tpPanelMateri, uploads: typeof tpPanelUploads === 'function' ? tpPanelUploads : () => tpEmpty('Memuat galeri unggahan...'), konten: tpPanelKonten, video: tpPanelVideo, live: tpPanelLive, kol: tpPanelKol, kalender: tpPanelKalender, visit: tpPanelVisit, aset: tpPanelAset, template: tpPanelTemplate, risiko: tpPanelRisk, performa: () => tpPanelAnalysis('performa'), livetalent: () => tpPanelAnalysis('live'), portofolio: () => tpPanelAnalysis('portofolio'), chat: tpPanelChat, validasi: tpPanelValidasi, riwayat: tpPanelLog, admin: tpPanelAdmin, pengaturan: tpPanelPengaturan }
-  const menuAllowed = !window.PortalSchema || typeof window.PortalSchema.canRoleAccessMenu !== 'function' || window.PortalSchema.canRoleAccessMenu(TP_SESS, TP_UI.tab)
-  const activePanelFn = menuAllowed ? (panels[TP_UI.tab] || (() => tpPanelCustomSub(TP_UI.tab))) : (panels[ids[0]] || tpPanelPengaturan)
-  const noFilterTabs = ['pengaturan', 'performa', 'livetalent', 'kalender', 'visit', 'template', 'admin', 'chat', 'validasi', 'infoclient', 'dataklien', 'pantau', 'bayar', 'pph', 'surat', 'karyawan']
-  const curTitle = tpTitleOf(TP_UI.tab)
   return `
-  <div class="tp-app">
+  <div class="tp-app" data-shell-sig="${esc(shellSig)}">
     <div class="tp-side-backdrop" id="tp-side-backdrop" aria-hidden="true"></div>
     <aside class="tp-side" id="tp-side" aria-label="Menu utama">
       <div class="tp-user">${avatarHtml}
@@ -230,10 +278,7 @@ function tpShell() {
         </div>
       </header>
       <main class="tp-content" id="tp-panel">
-        <p class="tp-page-kicker">${TP_UI.tab === 'ringkasan' ? 'Dashboard ' + esc(klien ? 'klien' : tpJobLabel()) : 'Halaman ' + esc(curTitle)}</p>
-        ${typeof tpAnnualNoticeHtml === 'function' ? tpAnnualNoticeHtml() : ''}
-        ${((typeof TP_EXT_NOFILTER !== 'undefined' && TP_EXT_NOFILTER.includes(TP_UI.tab)) || noFilterTabs.includes(TP_UI.tab) || String(TP_UI.tab).startsWith('sub-')) ? '' : tpGlobalFilters()}
-        ${activePanelFn()}
+        ${tpPanelContent(meta)}
       </main>
     </div>
   </div>`
@@ -1586,8 +1631,17 @@ function tpTourStop() { const t = $('#tp-tour'); t && t.remove(); TP_TOUR.steps 
 Object.assign(TP_ACTS, {
   tab: (el) => {
     const id = el.dataset.id
+    const sideEl = $('#tp-side')
+    const bd = $('#tp-side-backdrop')
+    if (sideEl && sideEl.classList.contains('is-open')) {
+      sideEl.classList.remove('is-open')
+      if (bd) bd.classList.remove('is-open')
+      document.body.classList.remove('tp-nav-open')
+      const mb = $('[data-tp-act="menu"]')
+      if (mb) mb.setAttribute('aria-expanded', 'false')
+    }
     if (id === 'performa' || id === 'livetalent' || id === 'portofolio') { TP_UI.tab = id; location.hash = id === 'performa' ? '#/pic/performa' : id === 'portofolio' ? '#/pic/portofolio' : '#/pic/live'; return }
-    const onAnalysis = /^#\/pic\/(performa|live)$/.test(location.hash)
+    const onAnalysis = /^#\/pic\/(performa|live|portofolio)$/.test(location.hash)
     TP_UI.tab = id; TP_UI.pg = 1
     if (onAnalysis) { location.hash = '#/pic'; return }
     tpRefresh()
@@ -2582,7 +2636,7 @@ function tpHomeSlider() {
   const dots = list.slice(0, 10).map((_, i) => `<button type="button" data-tp-act="home-go" data-id="${i}" aria-label="Kampanye ${i + 1}" aria-current="${i === start}"></button>`).join('')
   const trackCls = 'tp-h-track' + (anim ? ' anim' : '') + (TP_UI.homeDir === 'prev' ? ' from-left' : '')
   return `
-  <section class="tp-card" aria-labelledby="h-camp" style="margin-top:1rem">
+  <section class="tp-card" data-tp-home-slider="1" aria-labelledby="h-camp" style="margin-top:1rem">
     <div class="tp-table-head" style="border:0;padding:0 0 .8rem">
       <div><h2 id="h-camp" class="tp-section-t">Rincian kampanye KOL</h2><p class="tp-hint">${tpNum(n)} kampanye · geser dengan panah atau titik</p></div>
       <div class="tp-h-nav">
@@ -2594,12 +2648,39 @@ function tpHomeSlider() {
     <div class="tp-dots">${dots}</div>
   </section>`
 }
-function tpHomeStep(d) { TP_UI.homeDir = d > 0 ? 'next' : 'prev'; TP_UI.homeSlide = (TP_UI.homeSlide || 0) + d; TP_UI.homeAnim = true; tpRefresh() }
+function tpUpdateHomeSliderInPlace() {
+  const cur = document.querySelector('[data-tp-home-slider]')
+  if (!cur) return false
+  const nextHtml = tpHomeSlider()
+  if (!nextHtml) return false
+  cur.outerHTML = nextHtml
+  return true
+}
+function tpHomeStep(d) {
+  TP_UI.homeDir = d > 0 ? 'next' : 'prev'
+  TP_UI.homeSlide = (TP_UI.homeSlide || 0) + d
+  TP_UI.homeAnim = true
+  if (!tpUpdateHomeSliderInPlace()) tpRefresh()
+}
 Object.assign(TP_ACTS, {
-  todo: (el) => { const s = tpTodoState(); s[el.dataset.id] = !s[el.dataset.id]; localStorage.setItem(tpTodoKey(), JSON.stringify(s)); tpRefresh() },
+  todo: (el) => {
+    const s = tpTodoState()
+    const next = !s[el.dataset.id]
+    s[el.dataset.id] = next
+    localStorage.setItem(tpTodoKey(), JSON.stringify(s))
+    el.setAttribute('aria-pressed', String(next))
+    const box = el.querySelector('.tp-todo-box')
+    if (box) box.textContent = next ? '✓' : ''
+  },
   'home-prev': () => tpHomeStep(-1),
   'home-next': () => tpHomeStep(1),
-  'home-go': (el) => { const i = Number(el.dataset.id) || 0; TP_UI.homeDir = i >= (TP_UI.homeSlide || 0) ? 'next' : 'prev'; TP_UI.homeSlide = i; TP_UI.homeAnim = true; tpRefresh() },
+  'home-go': (el) => {
+    const i = Number(el.dataset.id) || 0
+    TP_UI.homeDir = i >= (TP_UI.homeSlide || 0) ? 'next' : 'prev'
+    TP_UI.homeSlide = i
+    TP_UI.homeAnim = true
+    if (!tpUpdateHomeSliderInPlace()) tpRefresh()
+  },
 })
 
 /* ---------- Pengingat Pemeliharaan Tahunan, Panel Admin RBAC & Dynamic Config (SUPER_ADMIN) ---------- */
