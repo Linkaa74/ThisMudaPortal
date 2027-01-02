@@ -111,6 +111,7 @@ export type Database = {
           session_id: string
           category: string
           platform: string
+          platforms: Json
           session_date: string | null
           analysis: string
           evidence_url: string
@@ -131,6 +132,7 @@ export type Database = {
           session_id?: string
           category?: string
           platform?: string
+          platforms?: Json
           session_date?: string | null
           analysis?: string
           evidence_url?: string
@@ -151,6 +153,7 @@ export type Database = {
           session_id?: string
           category?: string
           platform?: string
+          platforms?: Json
           session_date?: string | null
           analysis?: string
           evidence_url?: string
@@ -568,6 +571,7 @@ export type Database = {
           brand: string
           kol_name: string
           platform: string
+          platforms: Json
           profile_link: string
           contact_number: string
           fee: number
@@ -600,6 +604,7 @@ export type Database = {
           brand?: string
           kol_name?: string
           platform?: string
+          platforms?: Json
           profile_link?: string
           contact_number?: string
           fee?: number
@@ -666,6 +671,8 @@ export type Database = {
           collection: string
           brand: string
           title: string
+          platform: string
+          platforms: Json
           kind: string
           pic_email: string
           owner_id: string | null
@@ -720,6 +727,8 @@ export type Database = {
           collection?: string
           brand?: string
           title?: string
+          platform?: string
+          platforms?: Json
           kind?: string
           pic_email?: string
           owner_id?: string | null

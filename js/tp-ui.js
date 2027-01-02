@@ -378,6 +378,16 @@ function tpAlertList() {
   return `<section class="tp-card tp-alerts" aria-label="Perlu perhatian"><h2 class="tp-h3">Perlu perhatian</h2><ul>${items.join('')}</ul></section>`
 }
 
+function tpPlatformBadgesHtml(item, opts) {
+  const plats = window.PortalSchema && typeof window.PortalSchema.extractItemPlatforms === 'function'
+    ? window.PortalSchema.extractItemPlatforms(item, opts || { mode: 'all' })
+    : (Array.isArray(item && item.platforms) && item.platforms.length
+        ? item.platforms
+        : String((item && item.platform) || '').split(/[,;|+]+/).map((s) => s.trim()).filter(Boolean))
+  if (!plats.length) return esc((item && item.platform) || '-')
+  return `<div class="tp-mc-table-chips">${plats.map((pl) => `<span class="tp-chip tp-chip--info" style="font-size:.74rem;padding:.15rem .5rem">${esc(pl)}</span>`).join('')}</div>`
+}
+
 /* ---------- Laporan Konten ---------- */
 function tpPanelKonten() {
   const fmt = TP_UI.fmt
@@ -398,10 +408,16 @@ function tpPanelKonten() {
   const dayCell = (d) => tpNavVisible('kalender')
     ? `<button type="button" class="tp-link-date" data-tp-act="cal-jump" data-day="${esc(d)}" data-cal-type="postMetrics" title="Buka tanggal ini di Kalender">${tpDayShort(d)}</button>`
     : tpDayShort(d)
-  const tableRows = items.map((p, i) => `<tr><td>${i + 1}</td><td>${dayCell(p.date)}</td><td>${esc(p.brand)}</td><td>${esc(p.platform)}</td><td class="tp-wrapcell">${esc(p.title)}</td><td>${tpNum(p.views)}</td><td>${tpNum(p.likes)}</td><td>${tpNum(p.comments)}</td><td>${tpNum(p.shares)}</td><td>${fmt === 'Video' ? tpNum(p.subscribes) : '0'}</td><td>${tpRate(tpEr([p]))}</td><td>${tpRowActions('postMetrics', p)}</td></tr>`)
+  const tableRows = items.map((p, i) => `<tr><td>${i + 1}</td><td>${dayCell(p.date)}</td><td>${esc(p.brand)}</td><td>${tpPlatformBadgesHtml(p, { mode: 'content' })}</td><td class="tp-wrapcell">${esc(p.title)}</td><td>${tpNum(p.views)}</td><td>${tpNum(p.likes)}</td><td>${tpNum(p.comments)}</td><td>${tpNum(p.shares)}</td><td>${fmt === 'Video' ? tpNum(p.subscribes) : '0'}</td><td>${tpRate(tpEr([p]))}</td><td>${tpRowActions('postMetrics', p)}</td></tr>`)
   return `
   ${tpDeadlineNoticeHtml()}
   ${tools.length ? tpToolbar(tools) : ''}
+  <div class="tp-filters" style="margin-bottom:.85rem">
+    <label>Platform publikasi
+      <select id="tp-f-post-platform" data-tp-filter="postPlatform">
+        ${[['ALL', 'Semua platform'], ...TP_POST_PLAT.map((p) => [p, p])].map(([v, l]) => `<option value="${esc(v)}" ${(TP_UI.postPlatform || 'ALL') === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}
+      </select></label>
+  </div>
   <div class="tp-seg-wrap" role="tablist" aria-label="Jenis unggahan">${seg}</div>
   <div class="tp-stats-row tp-stats-row--3">
     ${tpStatCard('blue1', 'Unggahan ' + fmt, tpNum(rows.length), tpChange(rows.length, prev.length, 'pct').txt, 'Image', 'konten')}
@@ -436,7 +452,7 @@ function tpPanelLive() {
   const dayCell = (d) => tpNavVisible('kalender')
     ? `<button type="button" class="tp-link-date" data-tp-act="cal-jump" data-day="${esc(d)}" data-cal-type="liveSessions" title="Buka tanggal ini di Kalender">${tpDayShort(d)}</button>`
     : tpDayShort(d)
-  const tableRows = items.map((s, i) => `<tr><td>${i + 1}</td><td>${dayCell(s.date)}</td><td>${esc(s.brand)}</td><td>${esc(s.platform)}</td><td>${tpNum(s.views)}</td><td>${tpNum(s.productClicks)}</td><td>${tpNum(s.orders)}</td><td>${s.hasIncident ? tpChip('warn', 'AlertTriangle', 'Ada') : 'Aman'}</td><td>${tpRowActions('liveSessions', s)}</td></tr>`)
+  const tableRows = items.map((s, i) => `<tr><td>${i + 1}</td><td>${dayCell(s.date)}</td><td>${esc(s.brand)}</td><td>${tpPlatformBadgesHtml(s, { mode: 'live' })}</td><td>${tpNum(s.views)}</td><td>${tpNum(s.productClicks)}</td><td>${tpNum(s.orders)}</td><td>${s.hasIncident ? tpChip('warn', 'AlertTriangle', 'Ada') : 'Aman'}</td><td>${tpRowActions('liveSessions', s)}</td></tr>`)
   return `
   ${tpDeadlineNoticeHtml()}
   ${tools.length ? tpToolbar(tools) : ''}
@@ -667,6 +683,7 @@ function tpPanelKalender() {
   const m = TP_UI.calMonth
   const picF = TP_UI.calPic || 'ALL'
   const typeF = TP_UI.calType || 'ALL'
+  const platF = TP_UI.calPlatform || 'ALL'
   const gwsOn = typeof tpGwsReady === 'function' && tpGwsReady()
   const subLocked = typeof tpIsPicSubmissionLocked === 'function' && tpIsPicSubmissionLocked()
   if (gwsOn && window.GWS && (!GWS.calCache.lastSync || GWS.calCache.month !== m) && !GWS.calCache.loading && !GWS.calCache.error) {
@@ -677,7 +694,8 @@ function tpPanelKalender() {
   const lead = (first.getDay() + 6) % 7
   const allMonth = tpCalItems(m, 'ALL', 'ALL')
   const byPicOnly = picF === 'ALL' ? allMonth : allMonth.filter((x) => x._pic === picF)
-  const items = typeF === 'ALL' ? byPicOnly : byPicOnly.filter((x) => x._col === typeF)
+  const byTypeOnly = typeF === 'ALL' ? byPicOnly : byPicOnly.filter((x) => x._col === typeF)
+  const items = platF === 'ALL' ? byTypeOnly : byTypeOnly.filter((x) => typeof tpMatchPlatform === 'function' ? tpMatchPlatform(x, platF, 'all') : true)
   const picCounts = { manajer: 0, direktur: 0, pic_konten: 0, pic_live: 0, talent_video: 0, pic_kol: 0, pic_desain: 0, pic_mc: 0, admin_handling: 0, gcal: 0 }
   const typeCounts = { liveSessions: 0, postMetrics: 0, scheduledPosts: 0, kolCampaigns: 0, designAssets: 0, visitSchedules: 0, gcal: 0 }
   allMonth.forEach((x) => { if (picCounts[x._pic] !== undefined) picCounts[x._pic]++ })
@@ -924,6 +942,12 @@ function tpPanelKalender() {
     <label>Sumber PIC
       <select id="tp-f-calpic" data-tp-filter="calPic">
         ${picSrcOpts.map(([v, l]) => `<option value="${esc(v)}" ${picF === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}
+      </select>
+    </label>
+    <label>Platform
+      <select id="tp-f-calplat" data-tp-filter="calPlatform">
+        <option value="ALL" ${platF === 'ALL' ? 'selected' : ''}>Semua platform</option>
+        ${[...TP_POST_PLAT, ...TP_LIVE_PLAT].map((pl) => `<option value="${esc(pl)}" ${platF === pl ? 'selected' : ''}>${esc(pl)}</option>`).join('')}
       </select>
     </label>
     ${tpIsKlien() ? '' : `<label>Klien
@@ -1246,7 +1270,7 @@ function tpPanelKol() {
   const k = list[idx]
   const slide = k ? `
     <article class="tp-item tp-slide-card${k.isPriorityProduct ? ' tp-item--alert' : ''}" aria-roledescription="slide" aria-label="${idx + 1} dari ${list.length}">
-      <header class="tp-item-h"><div><p class="tp-date" style="font-size:1.12rem">${esc(k.kreator || k.kolName)} <small style="font-weight:700;color:#3d5468">${esc(k.kolName)}</small></p><p class="tp-plat">${esc(k.productName)} · ${esc(k.brand)} · ${tpDayLong(k.postDate)}</p></div>
+      <header class="tp-item-h"><div><p class="tp-date" style="font-size:1.12rem">${esc(k.kreator || k.kolName)} <small style="font-weight:700;color:#3d5468">${esc(k.kolName)}</small></p><p class="tp-plat">${esc(k.productName)} · ${esc(k.brand)} · ${tpDayLong(k.postDate)}</p><div style="margin-top:.3rem">${tpPlatformBadgesHtml(k, { mode: 'content' })}</div></div>
         ${k.isPriorityProduct ? tpChip('warn', 'Star', 'Prioritas') : ''}${k.isLocked ? tpChip('ok', 'Lock', 'Terkunci') : tpChip('warn', 'Clock', 'Proses rekap')}</header>
       <dl class="tp-stats"><div><dt>Reach</dt><dd>${tpNum(k.views)}</dd></div><div><dt>Klik tautan</dt><dd>${tpNum(k.productLinkClicks)}</dd></div><div><dt>Skor awareness</dt><dd>${k.awarenessScore} / 10</dd></div><div><dt>Prioritas</dt><dd style="font-size:1rem">${k.isPriorityProduct ? 'Ya' : 'Tidak'}</dd></div></dl>
       <div class="tp-note"><p><strong>Catatan PIC:</strong> ${esc(k.picNote || 'Belum ada catatan.')}</p><p><strong>Penilaian klien:</strong> ${esc(k.clientFeedback || 'Belum ada penilaian.')}</p></div>
@@ -1257,6 +1281,7 @@ function tpPanelKol() {
   const canKolEdit = !subLocked && (tpCan('kol') || (typeof tpIsSuperAdmin === 'function' && tpIsSuperAdmin()))
   const kolDetails = (Array.isArray(TP.kolDetails) ? TP.kolDetails : [])
     .filter((d) => tpBrandOk(d))
+    .filter((d) => typeof tpMatchPlatform === 'function' ? tpMatchPlatform(d, TP_UI.kolPlatform, 'content') : true)
     .filter((d) => !q || [d.kol_name, d.platform, d.brand, d.status].some((x) => String(x || '').toLowerCase().includes(q)))
   const clientOpts = (typeof tpClientNames === 'function' ? tpClientNames() : TP_BRANDS)
   const fmtFee = (val) => (window.PortalSchema && typeof window.PortalSchema.formatIdrCurrency === 'function')
@@ -1267,7 +1292,7 @@ function tpPanelKol() {
     <div class="tp-head">
       <div>
         <h2 id="h-kol-upload" class="tp-h2">Upload Data KOL (Manual &amp; Excel / CSV)</h2>
-        <p class="tp-sub">Tambahkan daftar kreator KOL beserta tautan profil, nomor kontak, dan fee kerjasama (tersinkron ke tabel <code>kol_details</code>).</p>
+        <p class="tp-sub">Tambahkan daftar kreator KOL beserta platform (multi-pilih), tautan profil, nomor kontak, dan fee kerjasama (tersinkron ke tabel <code>kol_details</code>).</p>
       </div>
       ${canKolEdit ? `<div class="tp-row-actions">
         <label class="tp-btn tp-btn--ghost tp-btn--sm" style="cursor:pointer">
@@ -1283,10 +1308,6 @@ function tpPanelKol() {
           <input id="km-name" name="kol_name" class="tp-input" required placeholder="Contoh: @nabilarahma"></div>
         <div class="tp-field"><label for="km-brand">Klien <span class="tp-req">(wajib)</span></label>
           <select id="km-brand" name="brand" class="tp-input" required><option value="">Pilih klien...</option>${clientOpts.map((c) => `<option value="${esc(c)}" ${(TP_UI.brand === c || (typeof tpIsKlien === 'function' && tpIsKlien() && TP_SESS && TP_SESS.brand === c)) ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
-        <div class="tp-field"><label for="km-plat">Platform</label>
-          <select id="km-plat" name="platform" class="tp-input">
-            ${['Instagram', 'TikTok', 'YouTube', 'Facebook', 'Threads', 'X', 'LinkedIn'].map((pl) => `<option value="${pl}">${pl}</option>`).join('')}
-          </select></div>
         <div class="tp-field"><label for="km-link">Tautan Profil</label>
           <input id="km-link" name="profile_link" class="tp-input" placeholder="https://instagram.com/..."></div>
         <div class="tp-field"><label for="km-contact">No. Kontak / WA</label>
@@ -1300,6 +1321,10 @@ function tpPanelKol() {
             <option value="Selesai">Selesai</option>
             <option value="Dibatalkan">Dibatalkan</option>
           </select></div>
+        <div class="tp-field" style="grid-column:1/-1"><span class="tp-label-b">Platform KOL (Multi-pilih) <span class="tp-req">(wajib)</span></span>
+          <div class="tp-plat-grid" role="group" aria-label="Platform KOL">
+            ${TP_POST_PLAT.map((pl) => `<label class="tp-plat-chk"><input type="checkbox" name="platforms" value="${esc(pl)}" ${pl === 'Instagram' ? 'checked' : ''}><span>${esc(pl)}</span></label>`).join('')}
+          </div></div>
       </div>
       <div class="tp-form-actions" style="justify-content:flex-start;margin-top:.35rem">
         <button type="submit" class="tp-btn tp-btn--primary tp-btn--sm">${ic('Plus', 16)} Simpan Data KOL</button>
@@ -1313,7 +1338,7 @@ function tpPanelKol() {
             <td>${i + 1}</td>
             <td><strong>${esc(d.kol_name)}</strong></td>
             <td>${esc(d.brand || 'Umum')}</td>
-            <td>${esc(d.platform || 'Instagram')}${d.profile_link ? ` · <a href="${esc(tpSafeUrl(d.profile_link) || '#')}" target="_blank" rel="noopener noreferrer" style="color:var(--ocean);text-decoration:underline">Buka Profil</a>` : ''}</td>
+            <td>${tpPlatformBadgesHtml(d, { mode: 'content' })}${d.profile_link ? `<div style="margin-top:.25rem"><a href="${esc(tpSafeUrl(d.profile_link) || '#')}" target="_blank" rel="noopener noreferrer" style="color:var(--ocean);text-decoration:underline;font-size:.8rem">Buka Profil</a></div>` : ''}</td>
             <td class="tabular-nums">${esc(d.contact_number || 'Belum diisi')}</td>
             <td class="tabular-nums"><strong>${esc(fmtFee(d.fee))}</strong></td>
             <td>${tpChip(d.status === 'Selesai' || d.status === 'Aktif' ? 'ok' : d.status === 'Dibatalkan' ? 'bad' : 'warn', '', d.status || 'Aktif')}</td>
@@ -1333,6 +1358,10 @@ function tpPanelKol() {
       <select id="tp-f-product" data-tp-filter="product">
         <option value="ALL" ${TP_UI.product === 'ALL' ? 'selected' : ''}>Semua produk (${products.length})</option>
         ${products.map((p) => `<option value="${esc(p)}" ${TP_UI.product === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
+      </select></label>
+    <label>Platform KOL
+      <select id="tp-f-kol-platform" data-tp-filter="kolPlatform">
+        ${[['ALL', 'Semua platform'], ...TP_POST_PLAT.map((p) => [p, p])].map(([v, l]) => `<option value="${esc(v)}" ${(TP_UI.kolPlatform || 'ALL') === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}
       </select></label>
   </div>
   <div class="tp-stats-row tp-stats-row--3">
@@ -1874,7 +1903,7 @@ function tpPanelAset() {
 
 /* ---------- Analisis video (PIC Konten & Talent Video) ---------- */
 function tpPanelVideo() {
-  const scope = TP.postMetrics.filter((p) => !p.isDeleted && p.format === 'Video' && tpMayView(p) && tpBrandOk(p) && tpInPeriod(p.date))
+  const scope = TP.postMetrics.filter((p) => !p.isDeleted && p.format === 'Video' && tpMayView(p) && tpBrandOk(p) && (typeof tpMatchPlatform === 'function' ? tpMatchPlatform(p, TP_UI.postPlatform, 'content') : true) && tpInPeriod(p.date))
   const list = scope.slice().sort((a, b) => b.date.localeCompare(a.date))
   const feed = window.PortalSchema
     ? window.PortalSchema.paginateFeed(list, (TP_UI.feedLimits && TP_UI.feedLimits.video) || 5)
@@ -1899,7 +1928,8 @@ function tpPanelVideo() {
       <div class="tp-media">${vidMedia}<span class="tp-badge">${esc(p.contentPillar)}</span></div>
       <div class="tp-media-b">
         <p class="tp-media-t">${esc(p.title)}</p>
-        <p class="tp-plat">${esc(p.brand)} · ${esc(p.platform)} · ${vidDate}</p>
+        <p class="tp-plat">${esc(p.brand)} · ${vidDate}</p>
+        <div style="margin:.15rem 0">${tpPlatformBadgesHtml(p, { mode: 'content' })}</div>
         <div class="tp-metrics">${tpMetricRow(p)}<span class="tp-m" title="Subscribe">${ic('UserPlus', 16)} ${tpCompact(p.subscribes)}</span></div>
         <p class="tp-er">Engagement ${e.toFixed(1).replace('.', ',')}% · ${esc(note)}</p>
         ${typeof tpRenderMediaChip === 'function' && (p.mediaUrl || (p.file && p.file.name)) ? `<div class="tp-row-actions" style="margin-top:.35rem">${tpRenderMediaChip(p)}</div>` : ''}
@@ -1975,33 +2005,34 @@ function tpReportKpiRow(sec) {
 function tpInvoiceTableParts(sec) {
   const r = sec.rows
   const sum = (k) => r.reduce((s, x) => s + (Number(x[k]) || 0), 0)
+  const platText = (x) => (Array.isArray(x && x.platforms) && x.platforms.length ? x.platforms.join(', ') : String((x && x.platform) || '-'))
   let head, body, totals
   if (sec.title === 'Laporan Konten') {
     head = ['No', 'Tanggal', 'Klien', 'Platform', 'Format', 'Judul', 'Views', 'Suka', 'Komentar', 'Bagikan', 'Subscribe']
-    body = r.map((x, i) => [i + 1, x.date, x.brand, x.platform, x.format, x.title, tpNum(x.views), tpNum(x.likes), tpNum(x.comments), tpNum(x.shares), tpNum(x.subscribes)])
+    body = r.map((x, i) => [i + 1, x.date, x.brand, platText(x), x.format, x.title, tpNum(x.views), tpNum(x.likes), tpNum(x.comments), tpNum(x.shares), tpNum(x.subscribes)])
     totals = `Total Realisasi: ${tpNum(r.length)} konten · Views ${tpNum(sum('views'))} · Suka ${tpNum(sum('likes'))} · Komentar ${tpNum(sum('comments'))} · Bagikan ${tpNum(sum('shares'))}`
   } else if (sec.title === 'Laporan Live') {
     head = ['No', 'Tanggal', 'Klien', 'Platform', 'Durasi (mnt)', 'Penonton', 'Peak', 'Klik Produk', 'Pesanan', 'Status']
-    body = r.map((x, i) => [i + 1, x.date, x.brand, x.platform, x.durationMinutes, tpNum(x.views), tpNum(x.peakViewers), tpNum(x.productClicks), tpNum(x.orders), x.isLocked ? 'Terkunci' : 'Proses rekap'])
+    body = r.map((x, i) => [i + 1, x.date, x.brand, platText(x), x.durationMinutes, tpNum(x.views), tpNum(x.peakViewers), tpNum(x.productClicks), tpNum(x.orders), x.isLocked ? 'Terkunci' : 'Proses rekap'])
     totals = `Total Realisasi: ${tpNum(r.length)} siaran · Penonton ${tpNum(sum('views'))} · Klik ${tpNum(sum('productClicks'))} · Pesanan ${tpNum(sum('orders'))}`
   } else if (sec.title === 'Insiden Live') {
     head = ['No', 'Tanggal', 'Platform', 'Kategori', 'Sesi', 'Status Handover']
-    body = r.map((x, i) => [i + 1, x.sessionDate, x.platform, x.category, x.sessionId, x.handoverApprovedByClient ? 'Disetujui klien' : x.handoverRequested ? 'Menunggu klien' : 'Belum diajukan'])
+    body = r.map((x, i) => [i + 1, x.sessionDate, platText(x), x.category, x.sessionId, x.handoverApprovedByClient ? 'Disetujui klien' : x.handoverRequested ? 'Menunggu klien' : 'Belum diajukan'])
     totals = `Total Insiden Tercatat: ${tpNum(r.length)} tiket`
   } else if (sec.title === 'KOL' || sec.title === 'KOL per Produk') {
-    head = ['No', 'Tanggal', 'Klien', 'Produk', 'Kreator', 'Akun', 'Reach', 'Klik Tautan', 'Awareness']
-    body = r.map((x, i) => [i + 1, x.postDate, x.brand, x.productName, x.kreator || '', x.kolName, tpNum(x.views), tpNum(x.productLinkClicks), x.awarenessScore])
+    head = ['No', 'Tanggal', 'Klien', 'Platform', 'Produk', 'Kreator', 'Akun', 'Reach', 'Klik Tautan', 'Awareness']
+    body = r.map((x, i) => [i + 1, x.postDate, x.brand, platText(x), x.productName, x.kreator || '', x.kolName, tpNum(x.views), tpNum(x.productLinkClicks), x.awarenessScore])
     totals = `Total Realisasi: ${tpNum(r.length)} kampanye · Reach ${tpNum(sum('views'))} · Klik tautan ${tpNum(sum('productLinkClicks'))}`
   } else if (sec.title === 'Aset Desain') {
     head = ['No', 'Tanggal', 'Klien', 'Jenis', 'Judul', 'Views', 'Suka', 'Komentar', 'Bagikan']
     body = r.map((x, i) => [i + 1, x.date, x.brand, x.type, x.title, tpNum(x.views), tpNum(x.likes), tpNum(x.comments), tpNum(x.shares)])
     totals = `Total Realisasi: ${tpNum(r.length)} aset · Views ${tpNum(sum('views'))}`
   } else {
-    head = ['No', 'Tanggal', 'Jam', 'PIC', 'Jenis Unggahan', 'Status', 'Catatan']
+    head = ['No', 'Tanggal', 'Jam', 'PIC', 'Platform', 'Jenis Unggahan', 'Status', 'Catatan']
     body = r.map((x, i) => {
       const picId = x.owner || 'manajer'
       const picLbl = TP_JOB_LABEL[picId] || (typeof PIC_JOBS !== 'undefined' ? (PIC_JOBS.find((j) => j.id === picId)?.label || picId) : picId)
-      return [i + 1, x.date, x.time || 'Belum diatur', picLbl, x.format || x.title || 'Jadwal', TP_CAL_STATUS[x.status] || x.status, x.note || x.title || 'Belum ada catatan']
+      return [i + 1, x.date, x.time || 'Belum diatur', picLbl, platText(x), x.format || x.title || 'Jadwal', TP_CAL_STATUS[x.status] || x.status, x.note || x.title || 'Belum ada catatan']
     })
     totals = `Total Realisasi: ${tpNum(r.length)} jadwal`
   }

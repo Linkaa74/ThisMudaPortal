@@ -1477,14 +1477,19 @@ app.post('/api/content-calendar', async (req, res) => {
     const date = String(b.date || '').slice(0, 10);
     if (!brand || !title || !date) return res.status(400).json({ ok: false, error: 'Klien, judul, dan tanggal konten wajib diisi.' });
     if (!canAuthAccessBrand(auth, brand)) return res.status(403).json({ ok: false, error: 'Anda tidak memiliki akses pada klien ini.' });
+    const calPlats = PortalSchema.normalizePlatforms(
+      Array.isArray(b.platforms) && b.platforms.length ? b.platforms : b.platform,
+      true,
+      { mode: 'all' }
+    );
     const record = {
       id: String(b.id || ('cal-' + Date.now().toString(36))).trim().slice(0, 64),
       brand,
       date,
       deadline: b.deadline ? String(b.deadline).slice(0, 10) : date,
       time: String(b.time || '12:00').trim().slice(0, 10),
-      platform: String(b.platform || (Array.isArray(b.platforms) && b.platforms[0]) || 'Instagram').trim().slice(0, 60),
-      platforms: Array.isArray(b.platforms) && b.platforms.length ? b.platforms : [String(b.platform || 'Instagram')],
+      platform: calPlats.join(', ').slice(0, 160),
+      platforms: calPlats,
       content_pillar: String(b.content_pillar || b.contentPillar || 'Awareness').trim().slice(0, 80),
       content_type: String(b.content_type || b.contentType || 'Video').trim().slice(0, 80),
       title,
@@ -2158,20 +2163,28 @@ app.post('/api/kol-details', async (req, res) => {
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
     const b = req.body && typeof req.body === 'object' ? req.body : {};
     const incoming = Array.isArray(b.rows) ? b.rows : [b];
-    const cleanRows = incoming.map((r, i) => ({
-      id: String((r && r.id) || ('kol-' + Date.now().toString(36) + '-' + i)).trim().slice(0, 64),
-      campaign_id: String((r && r.campaign_id) || '').trim().slice(0, 64),
-      brand: PortalSchema.normalizeClientName((r && r.brand) || 'Alto') || 'Alto',
-      kol_name: String((r && (r.kol_name || r.nama)) || '').trim().slice(0, 140),
-      platform: String((r && r.platform) || 'Instagram').trim().slice(0, 60),
-      profile_link: String((r && (r.profile_link || r.link)) || '').trim().slice(0, 320),
-      contact_number: String((r && (r.contact_number || r.kontak)) || '').trim().slice(0, 40),
-      fee: PortalSchema.parseIdrAmount(r ? (r.fee ?? 0) : 0),
-      status: String((r && r.status) || 'Aktif').trim().slice(0, 40),
-      pic_email: String((r && r.pic_email) || auth.email || '').trim().slice(0, 160),
-      notes: String((r && r.notes) || '').trim().slice(0, 400),
-      updated_at: new Date().toISOString(),
-    })).filter((r) => r.kol_name);
+    const cleanRows = incoming.map((r, i) => {
+      const kPlats = PortalSchema.normalizePlatforms(
+        Array.isArray(r && r.platforms) && r.platforms.length ? r.platforms : (r && r.platform),
+        true,
+        { mode: 'content' }
+      );
+      return {
+        id: String((r && r.id) || ('kol-' + Date.now().toString(36) + '-' + i)).trim().slice(0, 64),
+        campaign_id: String((r && r.campaign_id) || '').trim().slice(0, 64),
+        brand: PortalSchema.normalizeClientName((r && r.brand) || 'Alto') || 'Alto',
+        kol_name: String((r && (r.kol_name || r.nama)) || '').trim().slice(0, 140),
+        platform: kPlats.join(', ').slice(0, 160),
+        platforms: kPlats,
+        profile_link: String((r && (r.profile_link || r.link)) || '').trim().slice(0, 320),
+        contact_number: String((r && (r.contact_number || r.kontak)) || '').trim().slice(0, 40),
+        fee: PortalSchema.parseIdrAmount(r ? (r.fee ?? 0) : 0),
+        status: String((r && r.status) || 'Aktif').trim().slice(0, 40),
+        pic_email: String((r && r.pic_email) || auth.email || '').trim().slice(0, 160),
+        notes: String((r && r.notes) || '').trim().slice(0, 400),
+        updated_at: new Date().toISOString(),
+      };
+    }).filter((r) => r.kol_name);
     if (!cleanRows.length) return res.status(400).json({ error: 'Minimal satu baris Data KOL dengan nama valid wajib diisi.' });
     const sb = getDbClient(req);
     if (sb) {

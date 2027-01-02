@@ -784,10 +784,15 @@
       if (!mediaRes.error && Array.isArray(mediaRes.data)) {
         tpLocal.uploads = mediaRes.data.map(function (m) {
           var p = m.payload && typeof m.payload === 'object' ? m.payload : {};
+          var plats = window.PortalSchema
+            ? window.PortalSchema.normalizePlatforms(Array.isArray(m.platforms) && m.platforms.length ? m.platforms : (p.platforms || m.platform || p.platform || ''), false, { mode: 'all' })
+            : (Array.isArray(m.platforms) ? m.platforms : []);
           return Object.assign({}, p, {
             id: m.id,
             brand: window.PortalSchema ? window.PortalSchema.normalizeClientName(m.brand || p.brand || 'Alto') : (m.brand || p.brand || 'Alto'),
             title: m.title || p.title || 'Media',
+            platform: plats.length ? plats.join(', ') : (m.platform || p.platform || ''),
+            platforms: plats,
             category: p.category || m.collection || 'uploads',
             kind: m.kind || p.kind || 'image',
             pic_email: m.pic_email || p.pic_email || '',
@@ -824,6 +829,9 @@
         tpLocal.incidentTickets = incRes.data.map(function (inc) {
           var analysisTxt = inc.analysis || '';
           var evUrl = inc.evidence_url || '';
+          var incPlats = window.PortalSchema
+            ? window.PortalSchema.normalizePlatforms(Array.isArray(inc.platforms) && inc.platforms.length ? inc.platforms : (inc.platform || ''), false, { mode: 'live' })
+            : (Array.isArray(inc.platforms) ? inc.platforms : []);
           return {
             id: inc.id,
             client_id: inc.client_id || '',
@@ -831,7 +839,8 @@
             pic_email: inc.pic_email || '',
             sessionId: inc.session_id || '',
             category: inc.category || 'human_error',
-            platform: inc.platform || '',
+            platform: incPlats.length ? incPlats.join(', ') : (inc.platform || ''),
+            platforms: incPlats,
             sessionDate: inc.session_date ? String(inc.session_date).slice(0, 10) : '',
             analysis: analysisTxt,
             picAnalysis: analysisTxt,
@@ -851,7 +860,12 @@
 
       if (!kolRes.error && Array.isArray(kolRes.data)) {
         tpLocal.kolDetails = kolRes.data.map(function (k) {
+          var kPlats = window.PortalSchema
+            ? window.PortalSchema.normalizePlatforms(Array.isArray(k.platforms) && k.platforms.length ? k.platforms : (k.platform || 'Instagram'), true, { mode: 'content' })
+            : (Array.isArray(k.platforms) && k.platforms.length ? k.platforms : [k.platform || 'Instagram']);
           return Object.assign({}, k, {
+            platform: kPlats.join(', '),
+            platforms: kPlats,
             fee: window.PortalSchema ? window.PortalSchema.parseIdrAmount(k.fee) : (Number(k.fee) || 0)
           });
         });
@@ -1039,6 +1053,9 @@
             var activeInc = tp.incidentTickets.filter(function (x) { return x && !x.isDeleted; });
             if (activeInc.length) {
               track('client_incidents', await state.client.from('client_incidents').upsert(activeInc.map(function (inc) {
+                var incPlats = window.PortalSchema
+                  ? window.PortalSchema.normalizePlatforms(Array.isArray(inc.platforms) && inc.platforms.length ? inc.platforms : (inc.platform || ''), false, { mode: 'live' })
+                  : (Array.isArray(inc.platforms) ? inc.platforms : []);
                 return {
                   id: String(inc.id),
                   client_id: String(inc.client_id || String(inc.brand || '').toLowerCase().replace(/[^a-z0-9]+/g, '')),
@@ -1046,7 +1063,8 @@
                   pic_email: inc.pic_email || who,
                   session_id: String(inc.sessionId || ''),
                   category: inc.category || 'human_error',
-                  platform: inc.platform || '',
+                  platform: incPlats.length ? incPlats.join(', ') : (inc.platform || ''),
+                  platforms: incPlats,
                   session_date: inc.sessionDate ? String(inc.sessionDate).slice(0, 10) : null,
                   analysis: inc.picAnalysis || inc.analysis || '',
                   evidence_url: inc.evidencePreviewUrl || inc.evidence_url || '',
@@ -1124,12 +1142,16 @@
 
           if (Array.isArray(tp.kolDetails) && tp.kolDetails.length) {
             track('kol_details', await state.client.from('kol_details').upsert(tp.kolDetails.map(function (k) {
+              var kPlats = window.PortalSchema
+                ? window.PortalSchema.normalizePlatforms(Array.isArray(k.platforms) && k.platforms.length ? k.platforms : (k.platform || 'Instagram'), true, { mode: 'content' })
+                : (Array.isArray(k.platforms) && k.platforms.length ? k.platforms : [k.platform || 'Instagram']);
               return {
                 id: String(k.id),
                 campaign_id: String(k.campaign_id || ''),
                 brand: k.brand || 'Alto',
                 kol_name: k.kol_name || 'KOL',
-                platform: k.platform || 'Instagram',
+                platform: kPlats.join(', ').slice(0, 160),
+                platforms: kPlats,
                 profile_link: k.profile_link || '',
                 contact_number: k.contact_number || '',
                 fee: window.PortalSchema ? window.PortalSchema.parseIdrAmount(k.fee) : (Number(k.fee) || 0),
@@ -1145,11 +1167,16 @@
             var activeMedia = tp.uploads.filter(function (u) { return u && !u.isDeleted && !u.purged_at; });
             if (activeMedia.length) {
               track('media_assets', await state.client.from('media_assets').upsert(activeMedia.map(function (u) {
+                var uPlats = window.PortalSchema
+                  ? window.PortalSchema.normalizePlatforms(Array.isArray(u.platforms) && u.platforms.length ? u.platforms : (u.platform || ''), false, { mode: 'all' })
+                  : (Array.isArray(u.platforms) ? u.platforms : []);
                 return {
                   id: String(u.id),
                   collection: String(u.category || 'uploads'),
                   brand: u.brand || 'Alto',
                   title: u.title || u.fileName || 'Media',
+                  platform: uPlats.length ? uPlats.join(', ').slice(0, 160) : String(u.platform || '').slice(0, 160),
+                  platforms: uPlats,
                   kind: String(u.mimeType || 'image').split('/')[0] || 'image',
                   pic_email: u.pic_email || who,
                   owner_id: u.ownerRole || u.owner || 'pic_konten',
@@ -1407,10 +1434,15 @@
       if (Array.isArray(data.sbAssets)) {
         tpLocal.uploads = data.sbAssets.map(function (m) {
           var p = m.payload && typeof m.payload === 'object' ? m.payload : {};
+          var plats = window.PortalSchema
+            ? window.PortalSchema.normalizePlatforms(Array.isArray(m.platforms) && m.platforms.length ? m.platforms : (p.platforms || m.platform || p.platform || ''), false, { mode: 'all' })
+            : (Array.isArray(m.platforms) ? m.platforms : []);
           return Object.assign({}, p, {
             id: m.id,
             brand: window.PortalSchema ? window.PortalSchema.normalizeClientName(m.brand || p.brand || 'Alto') : (m.brand || p.brand || 'Alto'),
             title: m.title || p.title || 'Media',
+            platform: plats.length ? plats.join(', ') : (m.platform || p.platform || ''),
+            platforms: plats,
             category: p.category || m.collection || 'uploads',
             kind: m.kind || p.kind || 'image',
             pic_email: m.pic_email || p.pic_email || '',
@@ -1441,6 +1473,9 @@
         tpLocal.incidentTickets = data.sbIncidents.map(function (inc) {
           var analysisTxt = inc.analysis || '';
           var evUrl = inc.evidence_url || '';
+          var incPlats = window.PortalSchema
+            ? window.PortalSchema.normalizePlatforms(Array.isArray(inc.platforms) && inc.platforms.length ? inc.platforms : (inc.platform || ''), false, { mode: 'live' })
+            : (Array.isArray(inc.platforms) ? inc.platforms : []);
           return {
             id: inc.id,
             client_id: inc.client_id || '',
@@ -1448,7 +1483,8 @@
             pic_email: inc.pic_email || '',
             sessionId: inc.session_id || '',
             category: inc.category || 'human_error',
-            platform: inc.platform || '',
+            platform: incPlats.length ? incPlats.join(', ') : (inc.platform || ''),
+            platforms: incPlats,
             sessionDate: inc.session_date ? String(inc.session_date).slice(0, 10) : '',
             analysis: analysisTxt,
             picAnalysis: analysisTxt,
@@ -1531,7 +1567,12 @@
       }
       if (Array.isArray(data.kolDetails)) {
         tpLocal.kolDetails = data.kolDetails.map(function (k) {
+          var kPlats = window.PortalSchema
+            ? window.PortalSchema.normalizePlatforms(Array.isArray(k.platforms) && k.platforms.length ? k.platforms : (k.platform || 'Instagram'), true, { mode: 'content' })
+            : (Array.isArray(k.platforms) && k.platforms.length ? k.platforms : [k.platform || 'Instagram']);
           return Object.assign({}, k, {
+            platform: kPlats.join(', '),
+            platforms: kPlats,
             fee: window.PortalSchema ? window.PortalSchema.parseIdrAmount(k.fee) : (Number(k.fee) || 0)
           });
         });
@@ -2068,12 +2109,16 @@
 
   async function upsertKolDetails(rows) {
     var list = (Array.isArray(rows) ? rows : [rows]).filter(Boolean).map(function (k, idx) {
+      var kPlats = window.PortalSchema
+        ? window.PortalSchema.normalizePlatforms(Array.isArray(k.platforms) && k.platforms.length ? k.platforms : (k.platform || 'Instagram'), true, { mode: 'content' })
+        : (Array.isArray(k.platforms) && k.platforms.length ? k.platforms : [k.platform || 'Instagram']);
       return {
         id: String(k.id || ('kol-' + Date.now().toString(36) + '-' + idx)).slice(0, 64),
         campaign_id: String(k.campaign_id || '').slice(0, 64),
         brand: k.brand || 'Alto',
         kol_name: String(k.kol_name || k.nama || 'KOL').slice(0, 140),
-        platform: String(k.platform || 'Instagram').slice(0, 60),
+        platform: kPlats.join(', ').slice(0, 160),
+        platforms: kPlats,
         profile_link: String(k.profile_link || k.link || '').slice(0, 320),
         contact_number: String(k.contact_number || k.kontak || '').slice(0, 40),
         fee: window.PortalSchema ? window.PortalSchema.parseIdrAmount(k.fee) : (Number(k.fee) || 0),

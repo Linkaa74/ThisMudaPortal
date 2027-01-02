@@ -133,4 +133,12 @@ end $$;
 select pg_temp.ok('realtime publication includes content_calendar',
   exists (select 1 from pg_publication_tables where pubname='supabase_realtime' and tablename='content_calendar'));
 select pg_temp.ok('no portal_sessions table (device cap removed)', to_regclass('public.portal_sessions') is null);
+
+-- multi-platform schema columns (migration 00013)
+select pg_temp.ok('kol_details has platforms jsonb column',
+  exists (select 1 from information_schema.columns where table_schema='public' and table_name='kol_details' and column_name='platforms'));
+select pg_temp.ok('client_incidents has platforms jsonb column',
+  exists (select 1 from information_schema.columns where table_schema='public' and table_name='client_incidents' and column_name='platforms'));
+select pg_temp.ok('media_assets has platforms jsonb column',
+  exists (select 1 from information_schema.columns where table_schema='public' and table_name='media_assets' and column_name='platforms'));
 rollback;

@@ -34,8 +34,8 @@ function tpClientNames() {
   }
   return out
 }
-const TP_LIVE_PLAT = ['TikTok Live', 'Shopee Live']
-const TP_POST_PLAT = ['Instagram', 'TikTok', 'YouTube']
+const TP_LIVE_PLAT = ['TikTok Live', 'Shopee Live', 'Instagram Live', 'YouTube Live', 'Facebook Live']
+const TP_POST_PLAT = ['Instagram', 'TikTok', 'YouTube', 'Facebook', 'Threads', 'X', 'LinkedIn', 'Shopee']
 const TP_FORMATS = ['Video', 'Foto/Feed Instagram', 'Story', 'Reels', 'Carousel', 'Live']
 const TP_PILLARS = ['Awareness', 'Promotion', 'Engagement', 'Branding', 'Education']
 const TP_CAL_STATUS = {
@@ -94,7 +94,7 @@ const TP_FIELDS = {
   liveSessions: [
     { k: 'date', l: 'Tanggal siaran', t: 'date', r: 1, who: 'PIC' },
     { k: 'brand', l: 'Klien', t: 'select', o: TP_BRANDS, who: 'PIC' },
-    { k: 'platform', l: 'Platform', t: 'select', o: TP_LIVE_PLAT, who: 'PIC' },
+    { k: 'platforms', l: 'Platform Live (Multi-pilih)', t: 'multicheck', mode: 'live', o: TP_LIVE_PLAT, r: 1, who: 'PIC', hint: 'Pilih satu atau lebih platform siaran live (mendukung simulcast multi-platform).' },
     { k: 'durationMinutes', l: 'Durasi (menit)', t: 'num', who: 'PIC' },
     { k: 'views', l: 'Total penonton (views)', t: 'num', hint: 'Berapa kali siaran ditonton. Salin dari dasbor platform.', who: 'PIC' },
     { k: 'peakViewers', l: 'Penonton terbanyak sekaligus', t: 'num', who: 'PIC' },
@@ -109,7 +109,7 @@ const TP_FIELDS = {
     { k: 'date', l: 'Tanggal tayang', t: 'date', r: 1, who: 'PIC' },
     { k: 'brand', l: 'Klien', t: 'select', o: TP_BRANDS, who: 'PIC' },
     { k: 'format', l: 'Jenis unggahan', t: 'select', o: TP_FORMATS, who: 'PIC' },
-    { k: 'platform', l: 'Platform', t: 'select', o: TP_POST_PLAT, who: 'PIC' },
+    { k: 'platforms', l: 'Platform Publikasi (Multi-pilih)', t: 'multicheck', mode: 'content', o: TP_POST_PLAT, r: 1, who: 'PIC', hint: 'Pilih satu atau lebih platform tempat konten ini dipublikasikan.' },
     { k: 'contentPillar', l: 'Pilar konten', t: 'select', o: TP_PILLARS, who: 'PIC' },
     { k: 'title', l: 'Judul / tema konten', t: 'text', r: 1, who: 'PIC' },
     { k: 'views', l: 'Views', t: 'num', who: 'PIC' },
@@ -125,6 +125,7 @@ const TP_FIELDS = {
     { k: 'productName', l: 'Nama produk', t: 'text', r: 1, who: 'PIC' },
     { k: 'kreator', l: 'Nama asli kreator', t: 'text', r: 1, who: 'PIC' },
     { k: 'kolName', l: 'Akun kreator (@)', t: 'text', r: 1, who: 'PIC' },
+    { k: 'platforms', l: 'Platform KOL (Multi-pilih)', t: 'multicheck', mode: 'content', o: TP_POST_PLAT, r: 1, who: 'PIC', hint: 'Pilih satu atau lebih platform tempat kreator KOL mempublikasikan konten.' },
     { k: 'postDate', l: 'Tanggal tayang', t: 'date', r: 1, who: 'PIC' },
     { k: 'views', l: 'Jangkauan unik (reach)', t: 'num', who: 'PIC' },
     { k: 'productLinkClicks', l: 'Klik tautan produk', t: 'num', who: 'PIC' },
@@ -140,7 +141,7 @@ const TP_FIELDS = {
     { k: 'content_pillar', l: 'Pilar Konten (Content Pillar)', t: 'select', o: TP_PILLARS, r: 1, who: 'PIC' },
     { k: 'title', l: 'Judul Konten', t: 'text', r: 1, who: 'PIC', hint: 'Contoh: Tutorial serum pagi untuk kulit sensitif.' },
     { k: 'content_type', l: 'Jenis / Format Konten', t: 'select', o: TP_FORMATS, r: 1, who: 'PIC' },
-    { k: 'platforms', l: 'Platform Publikasi (Multi-pilih)', t: 'multicheck', o: ['Facebook', 'Instagram', 'YouTube', 'LinkedIn', 'Threads', 'X', 'TikTok'], r: 1, who: 'PIC', hint: 'Pilih satu atau lebih platform tempat konten ini dipublikasikan.' },
+    { k: 'platforms', l: 'Platform Publikasi (Multi-pilih)', t: 'multicheck', mode: 'content', o: TP_POST_PLAT, r: 1, who: 'PIC', hint: 'Pilih satu atau lebih platform tempat konten ini dipublikasikan.' },
     { k: 'concept', l: 'Contoh Konsep / Alur Konten', t: 'textarea', who: 'PIC', hint: 'Hook pembuka, visual scene, CTA, atau contoh alur konten untuk tim kreatif & desain.' },
     { k: 'manager_reference', l: 'Referensi dari Manajer Operasional', t: 'textarea', who: 'PIC', hint: 'Arahan visual atau referensi spesifik dari Manajer Operasional.' },
     { k: 'caption', l: 'Caption / Catatan PIC', t: 'textarea', r: 1, who: 'PIC', hint: 'Tulis draf caption lengkap atau catatan jadwal untuk dibaca tim & klien.' },
@@ -271,9 +272,29 @@ function tpLoad() {
               if (it && it.brand) it.brand = tpNormClientName(it.brand)
               if (it && !it.pic_email && it.owner && TP_OWNER_EMAIL[it.owner]) it.pic_email = TP_OWNER_EMAIL[it.owner]
               if (it && !it.created_at) it.created_at = it.date ? it.date + 'T09:00:00.000Z' : new Date().toISOString()
+              if (it && (c === 'postMetrics' || c === 'liveSessions' || c === 'kolCampaigns' || c === 'scheduledPosts')) {
+                const mode = c === 'liveSessions' ? 'live' : 'content'
+                const rawP = Array.isArray(it.platforms) && it.platforms.length ? it.platforms : it.platform
+                if (rawP && typeof PortalSchema !== 'undefined' && typeof PortalSchema.normalizePlatforms === 'function') {
+                  const normP = PortalSchema.normalizePlatforms(rawP, true, { mode })
+                  it.platforms = normP
+                  it.platform = normP.join(', ')
+                }
+              }
             })
           }
         })
+        if (Array.isArray(d.kolDetails)) {
+          d.kolDetails.forEach((k) => {
+            if (!k) return
+            const rawP = Array.isArray(k.platforms) && k.platforms.length ? k.platforms : k.platform
+            if (typeof PortalSchema !== 'undefined' && typeof PortalSchema.normalizePlatforms === 'function') {
+              const normP = PortalSchema.normalizePlatforms(rawP || 'Instagram', true, { mode: 'content' })
+              k.platforms = normP
+              k.platform = normP.join(', ')
+            }
+          })
+        }
         d.appUsers.forEach((u) => {
           if (u && u.brand) u.brand = tpNormClientName(u.brand)
           if (u && !Array.isArray(u.brands)) u.brands = u.brand ? [u.brand] : []

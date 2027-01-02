@@ -10,7 +10,8 @@
 
   var ONE_YEAR_MS = 365 * 24 * 60 * 60 * 1000;
   var CONTENT_PILLARS = ['Awareness', 'Promotion', 'Engagement', 'Branding', 'Education'];
-  var CONTENT_PLATFORMS = ['Facebook', 'Instagram', 'YouTube', 'LinkedIn', 'Threads', 'X', 'TikTok'];
+  var CONTENT_PLATFORMS = ['Facebook', 'Instagram', 'YouTube', 'LinkedIn', 'Threads', 'X', 'TikTok', 'Shopee'];
+  var LIVE_PLATFORMS = ['TikTok Live', 'Shopee Live', 'Instagram Live', 'YouTube Live', 'Facebook Live'];
   var META_BUSINESS_URL = 'https://share.google/flwRBKmxvJe3GqpjE';
   var RESTRICTED_DIRECTOR_ONLY_MENUS = ['pph', 'bayar', 'surat', 'template', 'karyawan'];
   var DIRECTOR_STRICT_MENUS = ['pph', 'surat', 'template', 'karyawan', 'admin'];
@@ -599,23 +600,64 @@
     return true;
   }
 
-  function normalizePlatforms(input, fallbackToInstagram) {
+  function normalizePlatforms(input, fallbackToInstagram, opts) {
+    var mode = (opts && opts.mode) || 'content';
     var rawList = [];
     if (Array.isArray(input)) {
-      rawList = input;
+      input.forEach(function (entry) {
+        if (typeof entry === 'string' && /[,;|+]/.test(entry)) {
+          rawList = rawList.concat(entry.split(/[,;|+]+/));
+        } else {
+          rawList.push(entry);
+        }
+      });
     } else if (typeof input === 'string' && input.trim()) {
-      rawList = input.split(/[,;|]+/);
+      rawList = input.split(/[,;|+]+/);
     }
+
+    var pool = mode === 'live'
+      ? LIVE_PLATFORMS
+      : mode === 'all'
+        ? LIVE_PLATFORMS.concat(CONTENT_PLATFORMS)
+        : CONTENT_PLATFORMS;
+
     var canonicalMap = {};
-    CONTENT_PLATFORMS.forEach(function (p) {
+    pool.forEach(function (p) {
       canonicalMap[p.toLowerCase()] = p;
     });
-    canonicalMap['twitter'] = 'X';
-    canonicalMap['ig'] = 'Instagram';
-    canonicalMap['fb'] = 'Facebook';
-    canonicalMap['yt'] = 'YouTube';
-    canonicalMap['tt'] = 'TikTok';
-    canonicalMap['li'] = 'LinkedIn';
+    if (mode === 'live') {
+      canonicalMap['tiktok'] = 'TikTok Live';
+      canonicalMap['tt'] = 'TikTok Live';
+      canonicalMap['tt live'] = 'TikTok Live';
+      canonicalMap['shopee'] = 'Shopee Live';
+      canonicalMap['sp'] = 'Shopee Live';
+      canonicalMap['sp live'] = 'Shopee Live';
+      canonicalMap['instagram'] = 'Instagram Live';
+      canonicalMap['ig'] = 'Instagram Live';
+      canonicalMap['ig live'] = 'Instagram Live';
+      canonicalMap['youtube'] = 'YouTube Live';
+      canonicalMap['yt'] = 'YouTube Live';
+      canonicalMap['yt live'] = 'YouTube Live';
+      canonicalMap['facebook'] = 'Facebook Live';
+      canonicalMap['fb'] = 'Facebook Live';
+      canonicalMap['fb live'] = 'Facebook Live';
+    } else {
+      canonicalMap['twitter'] = 'X';
+      canonicalMap['ig'] = 'Instagram';
+      canonicalMap['fb'] = 'Facebook';
+      canonicalMap['yt'] = 'YouTube';
+      canonicalMap['tt'] = 'TikTok';
+      canonicalMap['li'] = 'LinkedIn';
+      canonicalMap['sp'] = 'Shopee';
+      canonicalMap['shopee video'] = 'Shopee';
+      if (mode === 'all') {
+        canonicalMap['tt live'] = 'TikTok Live';
+        canonicalMap['sp live'] = 'Shopee Live';
+        canonicalMap['ig live'] = 'Instagram Live';
+        canonicalMap['yt live'] = 'YouTube Live';
+        canonicalMap['fb live'] = 'Facebook Live';
+      }
+    }
 
     var seen = {};
     var out = [];
@@ -624,9 +666,16 @@
       if (!k) return;
       var matched = canonicalMap[k];
       if (!matched) {
-        CONTENT_PLATFORMS.forEach(function (p) {
+        pool.forEach(function (p) {
           if (!matched && k.indexOf(p.toLowerCase()) !== -1) matched = p;
         });
+      }
+      if (!matched && mode === 'live') {
+        if (k.indexOf('tiktok') !== -1) matched = 'TikTok Live';
+        else if (k.indexOf('shopee') !== -1) matched = 'Shopee Live';
+        else if (k.indexOf('instagram') !== -1) matched = 'Instagram Live';
+        else if (k.indexOf('youtube') !== -1) matched = 'YouTube Live';
+        else if (k.indexOf('facebook') !== -1) matched = 'Facebook Live';
       }
       if (matched && !seen[matched]) {
         seen[matched] = true;
@@ -634,9 +683,51 @@
       }
     });
     if (!out.length && fallbackToInstagram !== false) {
-      return ['Instagram'];
+      return [mode === 'live' ? 'TikTok Live' : 'Instagram'];
     }
     return out;
+  }
+
+  function extractItemPlatforms(item, opts) {
+    if (!item || typeof item !== 'object') return [];
+    var raw = Array.isArray(item.platforms) && item.platforms.length
+      ? item.platforms
+      : (item.platform ? String(item.platform) : '');
+    if (!raw || (Array.isArray(raw) && !raw.length)) return [];
+    var norm = normalizePlatforms(raw, false, opts || { mode: 'all' });
+    if (norm.length) return norm;
+    var parts = Array.isArray(raw) ? raw : String(raw).split(/[,;|+]+/);
+    var seen = {};
+    var out = [];
+    parts.forEach(function (p) {
+      var s = String(p || '').trim();
+      if (s && !seen[s.toLowerCase()]) {
+        seen[s.toLowerCase()] = true;
+        out.push(s);
+      }
+    });
+    return out;
+  }
+
+  function matchPlatformFilter(item, selectedPlatform, opts) {
+    var sel = String(selectedPlatform || 'ALL').trim();
+    if (!sel || sel === 'ALL') return true;
+    var mode = (opts && opts.mode) || 'all';
+    var itemPlats = extractItemPlatforms(item, { mode: mode });
+    if (!itemPlats.length) return false;
+    var selNorm = normalizePlatforms(sel, false, { mode: mode });
+    var selLow = sel.toLowerCase();
+    var selBase = selLow.replace(/\s+live$/i, '').trim();
+    return itemPlats.some(function (pl) {
+      var pLow = String(pl || '').toLowerCase();
+      if (pLow === selLow) return true;
+      if (selNorm.length && selNorm.some(function (sn) { return sn.toLowerCase() === pLow; })) return true;
+      if (mode === 'all') {
+        var pBase = pLow.replace(/\s+live$/i, '').trim();
+        if (pBase && selBase && pBase === selBase && !/\blive\b/i.test(selLow)) return true;
+      }
+      return false;
+    });
   }
 
   function parseIdrAmount(val) {
@@ -695,7 +786,8 @@
         errors.push('Baris ' + (idx + 1) + ': nama KOL kosong.');
         return;
       }
-      var platformRaw = pick(['platform', 'sosmed', 'channel', 'media']) || 'Instagram';
+      var platformRaw = pick(['platform', 'platforms', 'sosmed', 'channel', 'media']) || 'Instagram';
+      var normPlats = normalizePlatforms(platformRaw, true, { mode: 'content' });
       var profileLink = pick(['profilelink', 'link', 'url', 'akun', 'tautan', 'profile']);
       var contact = pick(['contactnumber', 'contact', 'kontak', 'wa', 'whatsapp', 'phone', 'hp', 'nohp', 'telepon']);
       var feeRaw = normMap.fee !== undefined ? normMap.fee : (normMap.rate !== undefined ? normMap.rate : (normMap.biaya !== undefined ? normMap.biaya : (normMap.tarif !== undefined ? normMap.tarif : (normMap.harga !== undefined ? normMap.harga : 0))));
@@ -707,7 +799,8 @@
         id: 'kol-' + Date.now().toString(36) + '-' + idx + '-' + Math.random().toString(36).slice(2, 6),
         brand: brand,
         kol_name: kolName,
-        platform: platformRaw,
+        platform: normPlats.join(', '),
+        platforms: normPlats,
         profile_link: safeExternalUrl(profileLink) || profileLink,
         contact_number: contact,
         fee: fee,
@@ -904,20 +997,21 @@
   function buildAnalysisRowsFromPortal(tpState, kind, sess) {
     var tp = tpState && typeof tpState === 'object' ? tpState : {};
     var isCli = portalRoleOf(sess) === 'Client';
-    var cliBrand = isCli ? normalizeClientName(sess && sess.brand).toLowerCase() : '';
     var matchBrand = function (row) {
       if (!row || row.isDeleted) return false;
       if (!isCli) return true;
-      return cliBrand && normalizeClientName(row.brand || '').toLowerCase() === cliBrand;
+      return canSessionAccessBrand(sess, row.brand, row.client_id);
     };
 
     if (kind === 'live') {
       return (Array.isArray(tp.liveSessions) ? tp.liveSessions : [])
         .filter(matchBrand)
         .map(function (l) {
+          var lPlats = normalizePlatforms(Array.isArray(l.platforms) && l.platforms.length ? l.platforms : (l.platform || 'TikTok Live'), true, { mode: 'live' });
           return {
             brand: normalizeClientName(l.brand || '') || 'Tanpa Brand',
-            platform: l.platform || 'TikTok Live',
+            platform: lPlats.join(', '),
+            platforms: lPlats,
             date: String(l.date || '').slice(0, 10),
             durasi: Number(l.durationMinutes) || 0,
             views: Number(l.views) || 0,
@@ -942,9 +1036,11 @@
     return posts.map(function (p) {
       var b = normalizeClientName(p.brand || '') || 'Tanpa Brand';
       var ym = String(p.date || '').slice(0, 7);
+      var pPlats = normalizePlatforms(Array.isArray(p.platforms) && p.platforms.length ? p.platforms : (p.platform || 'Instagram'), true, { mode: 'content' });
       return {
         brand: b,
-        platform: p.platform || 'Instagram',
+        platform: pPlats.join(', '),
+        platforms: pPlats,
         format: p.format || 'Video',
         date: String(p.date || '').slice(0, 10),
         title: p.title || 'Konten',
@@ -1278,6 +1374,7 @@
     CLIENT_SCOPES: CLIENT_SCOPES,
     CONTENT_PILLARS: CONTENT_PILLARS,
     CONTENT_PLATFORMS: CONTENT_PLATFORMS,
+    LIVE_PLATFORMS: LIVE_PLATFORMS,
     META_BUSINESS_URL: META_BUSINESS_URL,
     RESTRICTED_DIRECTOR_ONLY_MENUS: RESTRICTED_DIRECTOR_ONLY_MENUS,
     CANONICAL_ROLE_MAP: CANONICAL_ROLE_MAP,
@@ -1297,6 +1394,8 @@
     validatePlannerFeedback: validatePlannerFeedback,
     normalizeContentPillar: normalizeContentPillar,
     normalizePlatforms: normalizePlatforms,
+    extractItemPlatforms: extractItemPlatforms,
+    matchPlatformFilter: matchPlatformFilter,
     parseIdrAmount: parseIdrAmount,
     formatIdrCurrency: formatIdrCurrency,
     parseKolRows: parseKolRows,

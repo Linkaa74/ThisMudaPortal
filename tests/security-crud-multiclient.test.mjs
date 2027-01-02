@@ -346,6 +346,80 @@ test('PortalSchema multi-client filtering supports multiple assigned brands clea
   assert.deepEqual(visible.map((x) => x.id), ['1', '2'])
 })
 
+test('Multi-platform normalization, filtering, and KOL/Calendar API persistence without truncation', async () => {
+  // 1. Content & Live platform normalization (aliases, comma/plus strings, arrays with comma elements)
+  assert.deepEqual(
+    PortalSchema.normalizePlatforms('IG, tt + Shopee; twitter', true, { mode: 'content' }),
+    ['Instagram', 'TikTok', 'Shopee', 'X']
+  )
+  assert.deepEqual(
+    PortalSchema.normalizePlatforms(['Instagram, TikTok', 'YouTube'], true, { mode: 'content' }),
+    ['Instagram', 'TikTok', 'YouTube']
+  )
+  assert.deepEqual(
+    PortalSchema.normalizePlatforms('TikTok Live, Shopee, IG Live', true, { mode: 'live' }),
+    ['TikTok Live', 'Shopee Live', 'Instagram Live']
+  )
+
+  // 2. matchPlatformFilter matches multi-platform content & simulcast live records
+  const crossPost = { platform: 'Instagram, TikTok, Shopee', platforms: ['Instagram', 'TikTok', 'Shopee'] }
+  assert.equal(PortalSchema.matchPlatformFilter(crossPost, 'ALL', { mode: 'content' }), true)
+  assert.equal(PortalSchema.matchPlatformFilter(crossPost, 'TikTok', { mode: 'content' }), true)
+  assert.equal(PortalSchema.matchPlatformFilter(crossPost, 'Shopee', { mode: 'content' }), true)
+  assert.equal(PortalSchema.matchPlatformFilter(crossPost, 'YouTube', { mode: 'content' }), false)
+
+  const simulcast = { platform: 'TikTok Live, Shopee Live', platforms: ['TikTok Live', 'Shopee Live'] }
+  assert.equal(PortalSchema.matchPlatformFilter(simulcast, 'Shopee Live', { mode: 'live' }), true)
+  assert.equal(PortalSchema.matchPlatformFilter(simulcast, 'Instagram Live', { mode: 'live' }), false)
+  assert.equal(PortalSchema.matchPlatformFilter(simulcast, 'TikTok', { mode: 'all' }), true)
+
+  // 3. parseKolRows normalizes multi-platform Excel/CSV cells
+  const parsedKol = PortalSchema.parseKolRows([
+    { 'Nama KOL': '@creator1', Klien: 'Alto', Platform: 'IG, TikTok + YouTube', Fee: '1.500.000' },
+  ], 'Alto', 'faiza@kol.id')
+  assert.equal(parsedKol.rows.length, 1)
+  assert.deepEqual(parsedKol.rows[0].platforms, ['Instagram', 'TikTok', 'YouTube'])
+  assert.equal(parsedKol.rows[0].platform, 'Instagram, TikTok, YouTube')
+
+  // 4. POST /api/content-calendar persists all 8 platforms without 60-char truncation
+  const all8 = PortalSchema.CONTENT_PLATFORMS
+  const calRes = await api('/api/content-calendar', {
+    method: 'POST',
+    token: 'tok-super',
+    body: {
+      id: 'cal-multi-8',
+      brand: 'Alto',
+      date: '2026-12-10',
+      title: 'Campaign Multi-Platform 8 Channel',
+      platforms: all8,
+    },
+  })
+  assert.equal(calRes.status, 200)
+  const calJson = await calRes.json()
+  assert.deepEqual(calJson.item.platforms, all8)
+  assert.equal(calJson.item.platform, all8.join(', '))
+  assert.ok(calJson.item.platform.length > 60, 'full multi-platform string must not be truncated at 60 chars')
+
+  // 5. POST /api/kol-details normalizes & stores multi-platform arrays + full string
+  const kolRes = await api('/api/kol-details', {
+    method: 'POST',
+    token: 'tok-super',
+    body: {
+      rows: [{
+        id: 'kol-multi-1',
+        brand: 'Alto',
+        kol_name: '@multikol',
+        platform: 'IG, TikTok, YouTube, Shopee',
+        fee: 2500000,
+      }],
+    },
+  })
+  assert.equal(kolRes.status, 200)
+  const kolJson = await kolRes.json()
+  assert.deepEqual(kolJson.items[0].platforms, ['Instagram', 'TikTok', 'YouTube', 'Shopee'])
+  assert.equal(kolJson.items[0].platform, 'Instagram, TikTok, YouTube, Shopee')
+})
+
 test.after(() => {
   srv.kill()
   fake.close()

@@ -262,7 +262,8 @@ test('restricted director-only menus, secretary financial menus, 9-role strict R
   assert.deepEqual(PortalSchema.filterIncidentsByClient(incidents, director, 'ALL').map((x) => x.id), ['inc1', 'inc2']);
 
   assert.deepEqual(PortalSchema.CONTENT_PILLARS, ['Awareness', 'Promotion', 'Engagement', 'Branding', 'Education']);
-  assert.deepEqual(PortalSchema.CONTENT_PLATFORMS, ['Facebook', 'Instagram', 'YouTube', 'LinkedIn', 'Threads', 'X', 'TikTok']);
+  assert.deepEqual(PortalSchema.CONTENT_PLATFORMS, ['Facebook', 'Instagram', 'YouTube', 'LinkedIn', 'Threads', 'X', 'TikTok', 'Shopee']);
+  assert.deepEqual(PortalSchema.LIVE_PLATFORMS, ['TikTok Live', 'Shopee Live', 'Instagram Live', 'YouTube Live', 'Facebook Live']);
   assert.equal(PortalSchema.META_BUSINESS_URL, 'https://share.google/flwRBKmxvJe3GqpjE');
   assert.equal(PortalSchema.normalizeContentPillar('education'), 'Education');
   assert.equal(PortalSchema.safeExternalUrl('javascript:alert(1)'), '');

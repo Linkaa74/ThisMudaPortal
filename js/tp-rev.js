@@ -275,7 +275,8 @@ function tpVideoUploadHtml() {
   if (typeof tpIsPicSubmissionLocked === 'function' && tpIsPicSubmissionLocked()) {
     return typeof tpDeadlineNoticeHtml === 'function' ? tpDeadlineNoticeHtml() : ''
   }
-  const brandDefault = tpScope() !== 'ALL' ? tpScope() : TP_BRANDS[0]
+  const clients = typeof tpClientNames === 'function' ? tpClientNames() : TP_BRANDS
+  const brandDefault = tpScope() !== 'ALL' ? tpScope() : (clients[0] || '')
   const sel = (name, opts, cur) => `<select name="${name}" class="tp-input">${opts.map((o) => `<option ${o === cur ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`
   const num = (name, label) => `<label>${label}<input type="number" min="0" name="${name}" class="tp-input" value="0"></label>`
   return `
@@ -286,9 +287,12 @@ function tpVideoUploadHtml() {
     <form data-tp-form="upvid" style="display:grid;gap:.8rem;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));margin-top:.8rem">
       <label style="grid-column:1/-1">Judul video<input name="title" class="tp-input" required maxlength="140"></label>
       <label>Tanggal posting<input type="date" name="date" class="tp-input" required value="${tpIso(new Date())}"></label>
-      <label>Klien<select name="brand" class="tp-input">${TP_BRANDS.map((b) => `<option ${b === brandDefault ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></label>
-      <label>Platform${sel('platform', TP_POST_PLAT, 'TikTok')}</label>
+      <label>Klien<select name="brand" class="tp-input">${clients.map((b) => `<option ${b === brandDefault ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></label>
       <label>Pilar konten${sel('contentPillar', TP_PILLARS, TP_PILLARS[0])}</label>
+      <div style="grid-column:1/-1"><span class="tp-label-b">Platform Publikasi (Multi-pilih) <span class="tp-req">(wajib)</span></span>
+        <div class="tp-plat-grid" role="group" aria-label="Platform Publikasi Video" style="margin-top:.35rem">
+          ${TP_POST_PLAT.map((pl) => `<label class="tp-plat-chk"><input type="checkbox" name="platforms" value="${esc(pl)}" ${pl === 'TikTok' ? 'checked' : ''}><span>${esc(pl)}</span></label>`).join('')}
+        </div></div>
       <label style="grid-column:1/-1">Berkas video (MP4 / WEBM / MOV)<input type="file" name="berkas" accept="video/mp4,video/webm,video/quicktime" class="tp-input" required data-tp-vidfile></label>
       <p class="tp-hint" data-tp-durasi style="grid-column:1/-1;margin:0">Durasi akan terbaca setelah berkas dipilih.</p>
       ${num('views', 'Views')}${num('likes', 'Like')}${num('comments', 'Comment')}${num('shares', 'Share')}${num('subscribes', 'Subscribe')}
@@ -316,9 +320,14 @@ async function tpVideoSubmit(f) {
     const n = (k) => Math.max(0, Number(f.elements[k].value) || 0)
     const dur = up.durationSec || Number(f.dataset.durasi) || 0
     const roleOwner = TP_SESS ? TP_SESS.id : 'pic_konten'
+    const checkedPlats = [...f.querySelectorAll('input[name="platforms"]:checked')].map((c) => String(c.value || '').trim()).filter(Boolean)
+    if (!checkedPlats.length) return toast('Pilih minimal satu platform publikasi video.')
+    const platforms = window.PortalSchema && typeof window.PortalSchema.normalizePlatforms === 'function'
+      ? window.PortalSchema.normalizePlatforms(checkedPlats, true, { mode: 'content' })
+      : checkedPlats
     const item = {
       id: 'post-' + Date.now().toString(36), owner: roleOwner, pic_email: typeof tpCurrentEmail === 'function' ? tpCurrentEmail() : '', created_at: up.createdAt || new Date().toISOString(), format: 'Video',
-      date: f.elements.date.value, brand: f.elements.brand.value, platform: f.elements.platform.value,
+      date: f.elements.date.value, brand: f.elements.brand.value, platform: platforms.join(', '), platforms,
       contentPillar: f.elements.contentPillar.value, title,
       views: n('views'), likes: n('likes'), comments: n('comments'), shares: n('shares'), subscribes: n('subscribes'),
       status: 'recap', clientFeedback: '', picNote: '', isLocked: false, isDeleted: false,
@@ -331,6 +340,8 @@ async function tpVideoSubmit(f) {
         title,
         category: 'video',
         brand: item.brand,
+        platform: item.platform,
+        platforms: item.platforms,
         uploadRes: { ...up, durationSec: dur },
         notes: `${item.platform} · ${item.contentPillar}`,
         targetModule: 'postMetrics',

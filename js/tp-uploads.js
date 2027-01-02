@@ -264,6 +264,8 @@ function tpRegisterUploadedRecord({
   title,
   category,
   brand,
+  platform = '',
+  platforms = [],
   uploadRes,
   notes = '',
   targetModule = '',
@@ -289,6 +291,10 @@ function tpRegisterUploadedRecord({
     : tpJobLabel()
   const cleanTitle = String(title || uploadRes.fileName || 'Media Portal').trim().slice(0, 200)
   const cleanCategory = category || TP_UPLOAD_DEFAULT_CAT[roleId] || 'lainnya'
+  const normPlats = window.PortalSchema && typeof window.PortalSchema.normalizePlatforms === 'function'
+    ? window.PortalSchema.normalizePlatforms(Array.isArray(platforms) && platforms.length ? platforms : platform, false, { mode: 'all' })
+    : (Array.isArray(platforms) ? platforms : [])
+  const cleanPlatform = normPlats.length ? normPlats.join(', ') : String(platform || '').trim()
   const savedSig = tpGetSavedSignatureForCurrentUser()
   const sigStamp = savedSig && window.PortalSchema && typeof window.PortalSchema.buildDocumentSignatureStamp === 'function'
     ? window.PortalSchema.buildDocumentSignatureStamp({
@@ -309,6 +315,8 @@ function tpRegisterUploadedRecord({
     pic_email: picEmail,
     uploaderName,
     brand: brand || (tpScope() !== 'ALL' ? tpScope() : TP_BRANDS[0]),
+    platform: cleanPlatform,
+    platforms: normPlats,
     category: cleanCategory,
     title: cleanTitle,
     fileName: String(uploadRes.fileName || 'berkas').slice(0, 200),

@@ -54,7 +54,7 @@ const TP_COLS = {
 const TP_ROLE_TINT = { direktur: 'navy', manajer: 'navy', pic_konten: 'ocean', pic_live: 'ocean', talent_video: 'ocean', pic_desain: 'ocean', pic_kol: 'ocean', pic_mc: 'ocean', admin_handling: 'ocean', klien: 'amber' }
 
 const TP_UI = {
-  tab: 'ringkasan', period: 'ALL', brand: 'ALL', brands: [], platform: 'ALL', product: 'ALL', logRole: 'ALL', fmt: 'Video',
+  tab: 'ringkasan', period: 'ALL', brand: 'ALL', brands: [], platform: 'ALL', postPlatform: 'ALL', kolPlatform: 'ALL', calPlatform: 'ALL', product: 'ALL', logRole: 'ALL', fmt: 'Video',
   size: localStorage.getItem('tp_size') === 'lg' ? 'lg' : 'md',
   attach: null, evidence: null, incStep: 1, confirm: null, lastFocus: null, imp: null,
   calMonth: new Date().toISOString().slice(0, 7), calPic: 'ALL', calType: 'ALL',
@@ -209,11 +209,19 @@ const tpPeriodTxt = () => ({ ALL: 'Keseluruhan', '3M': '3 bulan terakhir', '6M':
 const tpCmpTxt = () => ({ ALL: '', '3M': 'dibanding 3 bulan sebelumnya', '6M': 'dibanding 6 bulan sebelumnya' })[TP_UI.period]
 
 /* ---------- Pengambilan data sesuai filter ---------- */
-const tpLive = (which) => TP.liveSessions.filter((s) => !s.isDeleted && s.status !== 'scheduled' && tpBrandOk(s) && tpMayView(s) && (TP_UI.platform === 'ALL' || s.platform === TP_UI.platform) && tpIn(s.date, which))
-const tpLiveList = () => TP.liveSessions.filter((s) => !s.isDeleted && tpBrandOk(s) && tpMayView(s) && (TP_UI.platform === 'ALL' || s.platform === TP_UI.platform)).sort((a, b) => b.date.localeCompare(a.date))
-const tpPosts = (which, fmt) => TP.postMetrics.filter((p) => !p.isDeleted && tpBrandOk(p) && tpMayView(p) && tpIn(p.date, which) && (!fmt || p.format === fmt))
-const tpPostList = (fmt) => TP.postMetrics.filter((p) => !p.isDeleted && tpBrandOk(p) && tpMayView(p) && p.format === fmt).sort((a, b) => b.date.localeCompare(a.date))
-const tpKol = (which) => TP.kolCampaigns.filter((k) => !k.isDeleted && tpBrandOk(k) && tpMayView(k) && tpIn(k.postDate, which) && (TP_UI.product === 'ALL' || k.productName === TP_UI.product))
+const tpMatchPlatform = (item, selectedPlatform, mode = 'all') => {
+  if (!selectedPlatform || selectedPlatform === 'ALL') return true
+  if (window.PortalSchema && typeof window.PortalSchema.matchPlatformFilter === 'function') {
+    return window.PortalSchema.matchPlatformFilter(item, selectedPlatform, { mode })
+  }
+  const raw = Array.isArray(item && item.platforms) && item.platforms.length ? item.platforms.join(', ') : String((item && item.platform) || '')
+  return raw.toLowerCase().includes(String(selectedPlatform).toLowerCase())
+}
+const tpLive = (which) => TP.liveSessions.filter((s) => !s.isDeleted && s.status !== 'scheduled' && tpBrandOk(s) && tpMayView(s) && tpMatchPlatform(s, TP_UI.platform, 'live') && tpIn(s.date, which))
+const tpLiveList = () => TP.liveSessions.filter((s) => !s.isDeleted && tpBrandOk(s) && tpMayView(s) && tpMatchPlatform(s, TP_UI.platform, 'live')).sort((a, b) => b.date.localeCompare(a.date))
+const tpPosts = (which, fmt) => TP.postMetrics.filter((p) => !p.isDeleted && tpBrandOk(p) && tpMayView(p) && tpMatchPlatform(p, TP_UI.postPlatform, 'content') && tpIn(p.date, which) && (!fmt || p.format === fmt))
+const tpPostList = (fmt) => TP.postMetrics.filter((p) => !p.isDeleted && tpBrandOk(p) && tpMayView(p) && tpMatchPlatform(p, TP_UI.postPlatform, 'content') && p.format === fmt).sort((a, b) => b.date.localeCompare(a.date))
+const tpKol = (which) => TP.kolCampaigns.filter((k) => !k.isDeleted && tpBrandOk(k) && tpMayView(k) && tpMatchPlatform(k, TP_UI.kolPlatform, 'content') && tpIn(k.postDate, which) && (TP_UI.product === 'ALL' || k.productName === TP_UI.product))
 const tpAggLive = (rows) => {
   const views = tpSumBy(rows, 'views'), clicks = tpSumBy(rows, 'productClicks'), cart = tpSumBy(rows, 'addToCart'), orders = tpSumBy(rows, 'orders')
   return { n: rows.length, views, clicks, cart, orders, ctr: views ? (clicks / views) * 100 : null }
@@ -287,9 +295,13 @@ async function tpSaveForm(form) {
   for (const f of spec) {
     if (f.t === 'multicheck') {
       const checked = [...form.querySelectorAll(`input[name="${f.k}"]:checked`)].map((c) => String(c.value || '').trim()).filter(Boolean)
-      v[f.k] = window.PortalSchema && typeof window.PortalSchema.normalizePlatforms === 'function'
-        ? window.PortalSchema.normalizePlatforms(checked)
+      if (f.r && !checked.length) return toast(`Pilih minimal satu ${f.l.toLowerCase()}.`)
+      const platMode = f.mode || (col === 'liveSessions' ? 'live' : 'content')
+      const normalized = window.PortalSchema && typeof window.PortalSchema.normalizePlatforms === 'function'
+        ? window.PortalSchema.normalizePlatforms(checked, true, { mode: platMode })
         : checked
+      v[f.k] = normalized
+      if (f.k === 'platforms') v.platform = normalized.join(', ')
       continue
     }
     const el = form.elements[f.k]
@@ -301,7 +313,7 @@ async function tpSaveForm(form) {
     const pickedPlats = [...form.querySelectorAll('input[name="platforms"]:checked')].map((c) => String(c.value || '').trim()).filter(Boolean)
     if (!pickedPlats.length) return toast('Pilih minimal satu platform publikasi.')
     v.platforms = window.PortalSchema && typeof window.PortalSchema.normalizePlatforms === 'function'
-      ? window.PortalSchema.normalizePlatforms(pickedPlats)
+      ? window.PortalSchema.normalizePlatforms(pickedPlats, true, { mode: 'content' })
       : pickedPlats
     v.platform = v.platforms.join(', ')
     if (v.reference_link) {
@@ -410,6 +422,8 @@ async function tpSaveForm(form) {
       title: savedTitle,
       category: upCat,
       brand: savedBrand,
+      platform: v.platform || '',
+      platforms: Array.isArray(v.platforms) ? v.platforms : [],
       uploadRes: uploadedRes,
       targetModule: col,
       targetId: savedId || '',
@@ -600,7 +614,7 @@ function tpSaveIncident(form) {
   const handover = !!form.elements.handover.checked
   const clientId = String(s.client_id || (s.brand ? s.brand.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') : ''))
   TP.incidentTickets.unshift({
-    id: 'inc-' + Date.now().toString(36), sessionId: s.id, brand: s.brand || '', client_id: clientId, pic_email: tpCurrentEmail(), platform: s.platform, sessionDate: s.date, category,
+    id: 'inc-' + Date.now().toString(36), sessionId: s.id, brand: s.brand || '', client_id: clientId, pic_email: tpCurrentEmail(), platform: s.platform, platforms: Array.isArray(s.platforms) && s.platforms.length ? s.platforms.slice() : (window.PortalSchema ? window.PortalSchema.normalizePlatforms(s.platform, false, { mode: 'live' }) : []), sessionDate: s.date, category,
     picAnalysis: String(form.elements.analysis.value || '').trim(),
     evidencePreviewUrl: TP_UI.evidence || '',
     handoverRequested: handover, handoverApprovedByClient: false, clientHandoverFeedback: '', createdAt: tpNowStr(),
@@ -775,11 +789,13 @@ function tpFieldHtml(f, item, defaults) {
   const aria = f.hint ? ` aria-describedby="${id}-h"` : ''
   let ctrl
   if (f.t === 'multicheck') {
+    const platMode = f.mode || 'content'
+    const fallbackPlat = platMode === 'live' ? 'TikTok Live' : 'Instagram'
     const initialArr = item
-      ? (Array.isArray(item[f.k]) && item[f.k].length ? item[f.k] : (item.platform ? String(item.platform).split(',').map((s) => s.trim()).filter(Boolean) : ['Instagram']))
-      : (Array.isArray(dflt) && dflt.length ? dflt : ['Instagram'])
+      ? (Array.isArray(item[f.k]) && item[f.k].length ? item[f.k] : (item.platform ? String(item.platform).split(/[,;|+]+/).map((s) => s.trim()).filter(Boolean) : [fallbackPlat]))
+      : (Array.isArray(dflt) && dflt.length ? dflt : [fallbackPlat])
     const selected = window.PortalSchema && typeof window.PortalSchema.normalizePlatforms === 'function'
-      ? window.PortalSchema.normalizePlatforms(initialArr)
+      ? window.PortalSchema.normalizePlatforms(initialArr, true, { mode: platMode })
       : initialArr
     ctrl = `<div class="tp-plat-grid" role="group" aria-label="${esc(f.l)}">
       ${(optsList || []).map((o) => {
@@ -867,9 +883,16 @@ function tpValidate(kind, it) {
   const clients = typeof tpClientNames === 'function' ? tpClientNames() : TP_BRANDS
   if (it.brand && typeof tpNormClientName === 'function') it.brand = tpNormClientName(it.brand)
   if (!clients.includes(String(it.brand))) e.push('klien harus salah satu dari: ' + clients.join(', '))
-  const plats = kind === 'konten' ? TP_POST_PLAT : TP_LIVE_PLAT
-  if (!plats.includes(String(it.platform))) e.push('platform tidak dikenali')
-  if (kind === 'konten' && !TP_FORMATS.includes(String(it.format))) e.push('jenis unggahan harus Video, Foto/Feed Instagram, atau Story')
+  const platMode = kind === 'live' ? 'live' : 'content'
+  const normPlats = window.PortalSchema && typeof window.PortalSchema.normalizePlatforms === 'function'
+    ? window.PortalSchema.normalizePlatforms(it.platform, false, { mode: platMode })
+    : (String(it.platform || '').split(/[,;|+]+/).map((s) => s.trim()).filter(Boolean))
+  if (!normPlats.length) e.push('platform tidak dikenali (pilih: ' + (kind === 'konten' ? TP_POST_PLAT : TP_LIVE_PLAT).join(', ') + ')')
+  else {
+    it.platforms = normPlats
+    it.platform = normPlats.join(', ')
+  }
+  if (kind === 'konten' && !TP_FORMATS.includes(String(it.format))) e.push('jenis unggahan harus salah satu dari: ' + TP_FORMATS.join(', '))
   const nums = kind === 'konten' ? ['views', 'likes', 'comments', 'shares', 'subscribes'] : ['durationMinutes', 'views', 'peakViewers', 'productClicks', 'addToCart', 'orders']
   nums.forEach((k) => { if (it[k] === '' || it[k] == null) it[k] = 0; if (!isFinite(Number(it[k])) || Number(it[k]) < 0) e.push(k + ' harus angka 0 atau lebih') })
   if (kind === 'konten' && !String(it.title || '').trim()) e.push('judul wajib diisi')
@@ -877,10 +900,11 @@ function tpValidate(kind, it) {
 }
 function tpNormalize(kind, it) {
   const out = { id: TP_PREFIX[kind === 'konten' ? 'postMetrics' : 'liveSessions'] + Math.random().toString(36).slice(2, 8), isLocked: false, isDeleted: false, picNote: String(it.picNote || '') }
+  const plats = Array.isArray(it.platforms) && it.platforms.length ? it.platforms : [String(it.platform || (kind === 'live' ? 'TikTok Live' : 'Instagram'))]
   if (kind === 'konten') {
-    Object.assign(out, { date: it.date, brand: String(it.brand), platform: String(it.platform), format: String(it.format), contentPillar: String(it.contentPillar || 'Educational'), title: String(it.title).trim(), views: Number(it.views), likes: Number(it.likes), comments: Number(it.comments), shares: Number(it.shares), subscribes: Number(it.subscribes), status: 'recap', clientFeedback: '' })
+    Object.assign(out, { date: it.date, brand: String(it.brand), platform: plats.join(', '), platforms: plats, format: String(it.format), contentPillar: String(it.contentPillar || 'Educational'), title: String(it.title).trim(), views: Number(it.views), likes: Number(it.likes), comments: Number(it.comments), shares: Number(it.shares), subscribes: Number(it.subscribes), status: 'recap', clientFeedback: '' })
   } else {
-    Object.assign(out, { date: it.date, brand: String(it.brand), platform: String(it.platform), durationMinutes: Number(it.durationMinutes), views: Number(it.views), peakViewers: Number(it.peakViewers), productClicks: Number(it.productClicks), addToCart: Number(it.addToCart), orders: Number(it.orders), status: 'recap', hasIncident: false, clientTargetPromo: '' })
+    Object.assign(out, { date: it.date, brand: String(it.brand), platform: plats.join(', '), platforms: plats, durationMinutes: Number(it.durationMinutes), views: Number(it.views), peakViewers: Number(it.peakViewers), productClicks: Number(it.productClicks), addToCart: Number(it.addToCart), orders: Number(it.orders), status: 'recap', hasIncident: false, clientTargetPromo: '' })
   }
   return out
 }
@@ -2166,7 +2190,8 @@ function tpCalItems(monthIso, picFilter = 'ALL', typeFilter = 'ALL', opts = {}) 
           deadline: s.deadline || '',
           time: s.time || '',
           brand: normBr(s.brand),
-          platform: s.platform || '',
+          platform: s.platform || (Array.isArray(s.platforms) ? s.platforms.join(', ') : ''),
+          platforms: Array.isArray(s.platforms) && s.platforms.length ? s.platforms : (s.platform ? String(s.platform).split(/[,;|+]+/).map((x) => x.trim()).filter(Boolean) : []),
           content_pillar: s.content_pillar || '',
           content_type: cType,
           format: cType,
@@ -2201,7 +2226,8 @@ function tpCalItems(monthIso, picFilter = 'ALL', typeFilter = 'ALL', opts = {}) 
         deadline: p.deadline || '',
         time: '',
         brand: normBr(p.brand),
-        platform: p.platform || '',
+        platform: p.platform || (Array.isArray(p.platforms) ? p.platforms.join(', ') : ''),
+        platforms: Array.isArray(p.platforms) && p.platforms.length ? p.platforms : (p.platform ? String(p.platform).split(/[,;|+]+/).map((x) => x.trim()).filter(Boolean) : []),
         content_pillar: p.contentPillar || '',
         content_type: p.format || 'Konten',
         format: p.format || 'Konten',
@@ -2230,7 +2256,8 @@ function tpCalItems(monthIso, picFilter = 'ALL', typeFilter = 'ALL', opts = {}) 
         deadline: l.deadline || '',
         time: l.time || '',
         brand: normBr(l.brand),
-        platform: l.platform || 'Live',
+        platform: l.platform || (Array.isArray(l.platforms) ? l.platforms.join(', ') : 'Live'),
+        platforms: Array.isArray(l.platforms) && l.platforms.length ? l.platforms : (l.platform ? String(l.platform).split(/[,;|+]+/).map((x) => x.trim()).filter(Boolean) : []),
         content_pillar: 'Promotion',
         content_type: 'Live',
         format: 'Siaran Live',
@@ -2256,7 +2283,8 @@ function tpCalItems(monthIso, picFilter = 'ALL', typeFilter = 'ALL', opts = {}) 
         deadline: k.deadline || '',
         time: '',
         brand: normBr(k.brand),
-        platform: 'KOL',
+        platform: k.platform || (Array.isArray(k.platforms) && k.platforms.length ? k.platforms.join(', ') : 'Instagram'),
+        platforms: Array.isArray(k.platforms) && k.platforms.length ? k.platforms : (k.platform ? String(k.platform).split(/[,;|+]+/).map((x) => x.trim()).filter(Boolean) : []),
         content_pillar: 'Awareness',
         content_type: 'Kampanye KOL',
         format: 'Kampanye KOL',
@@ -2323,7 +2351,7 @@ function tpCalItems(monthIso, picFilter = 'ALL', typeFilter = 'ALL', opts = {}) 
     .filter((p) => !p.isDeleted && p.date && p.date.slice(0, 7) === monthIso && okBrand(p) && mayPicItem(p))
     .map((p) => ({
       id: p.id, _col: 'postMetrics', _pic: 'pic_konten', _picLabel: 'PIC Konten', _typeLabel: 'Laporan Konten',
-      date: p.date, time: '', brand: p.brand, platform: p.platform, format: p.format, content_type: p.format, contentPillar: p.contentPillar, content_pillar: p.contentPillar || '',
+      date: p.date, time: '', brand: p.brand, platform: p.platform, platforms: Array.isArray(p.platforms) && p.platforms.length ? p.platforms : (p.platform ? String(p.platform).split(/[,;|+]+/).map((x) => x.trim()).filter(Boolean) : []), format: p.format, content_type: p.format, contentPillar: p.contentPillar, content_pillar: p.contentPillar || '',
       title: p.title || p.format || 'Unggahan Konten',
       status: normCal(p, p.isLocked ? 'GREEN' : (p.status === 'scheduled' ? 'YELLOW' : 'GREEN')),
       rawStatus: p.status, isLocked: !!p.isLocked,
@@ -2336,7 +2364,7 @@ function tpCalItems(monthIso, picFilter = 'ALL', typeFilter = 'ALL', opts = {}) 
     .filter((l) => !l.isDeleted && l.date && l.date.slice(0, 7) === monthIso && okBrand(l) && mayPicItem(l))
     .map((l) => ({
       id: l.id, _col: 'liveSessions', _pic: 'pic_live', _picLabel: 'PIC Live', _typeLabel: 'Laporan Live',
-      date: l.date, time: l.time || '', brand: l.brand, platform: l.platform, format: 'Siaran Live', content_type: 'Live', content_pillar: 'Promotion',
+      date: l.date, time: l.time || '', brand: l.brand, platform: l.platform, platforms: Array.isArray(l.platforms) && l.platforms.length ? l.platforms : (l.platform ? String(l.platform).split(/[,;|+]+/).map((x) => x.trim()).filter(Boolean) : []), format: 'Siaran Live', content_type: 'Live', content_pillar: 'Promotion',
       title: (l.platform || 'Siaran Live') + (l.durationMinutes ? ' (' + l.durationMinutes + ' mnt)' : ''),
       status: normCal(l, l.status === 'scheduled' ? 'YELLOW' : 'GREEN'),
       rawStatus: l.status, isLocked: !!l.isLocked,
@@ -2348,7 +2376,7 @@ function tpCalItems(monthIso, picFilter = 'ALL', typeFilter = 'ALL', opts = {}) 
     .filter((k) => !k.isDeleted && k.postDate && k.postDate.slice(0, 7) === monthIso && okBrand(k) && mayPicItem(k))
     .map((k) => ({
       id: k.id, _col: 'kolCampaigns', _pic: 'pic_kol', _picLabel: 'PIC KOL', _typeLabel: 'KOL',
-      date: k.postDate, time: '', brand: k.brand, platform: 'KOL', format: 'Kampanye KOL', content_type: 'Kampanye KOL', content_pillar: 'Awareness',
+      date: k.postDate, time: '', brand: k.brand, platform: k.platform || (Array.isArray(k.platforms) && k.platforms.length ? k.platforms.join(', ') : 'Instagram'), platforms: Array.isArray(k.platforms) && k.platforms.length ? k.platforms : (k.platform ? String(k.platform).split(/[,;|+]+/).map((x) => x.trim()).filter(Boolean) : []), format: 'Kampanye KOL', content_type: 'Kampanye KOL', content_pillar: 'Awareness',
       title: (k.productName || 'KOL') + (k.kreator || k.kolName ? ' · ' + (k.kreator || k.kolName) : ''),
       status: normCal(k, k.isLocked ? 'GREEN' : 'YELLOW'), isLocked: !!k.isLocked,
       views: k.views, productLinkClicks: k.productLinkClicks, awarenessScore: k.awarenessScore,
@@ -3803,6 +3831,9 @@ document.addEventListener('change', (e) => {
     if (k === 'visitBrand') TP_UI.visitBrand = t.value
     if (k === 'visitMonth') TP_UI.visitMonth = t.value
     if (k === 'platform') TP_UI.platform = t.value
+    if (k === 'postPlatform') TP_UI.postPlatform = t.value
+    if (k === 'kolPlatform') { TP_UI.kolPlatform = t.value; TP_UI.kolSlide = 0 }
+    if (k === 'calPlatform') TP_UI.calPlatform = t.value
     if (k === 'product') { TP_UI.product = t.value; TP_UI.kolSlide = 0 }
     if (k === 'dType') TP_UI.dType = t.value
     if (k === 'upCat') TP_UI.upCat = t.value
@@ -4287,7 +4318,13 @@ document.addEventListener('submit', (e) => {
   } else if (k === 'kol-manual') {
     const kolName = String((f.elements.kol_name && f.elements.kol_name.value) || '').trim()
     const brand = String((f.elements.brand && f.elements.brand.value) || '').trim() || (tpScope() !== 'ALL' ? tpScope() : '')
-    const platform = String((f.elements.platform && f.elements.platform.value) || 'Instagram').trim()
+    const checkedPlats = [...f.querySelectorAll('input[name="platforms"]:checked')].map((c) => String(c.value || '').trim()).filter(Boolean)
+    const fallbackPlat = String((f.elements.platform && f.elements.platform.value) || '').trim()
+    if (!checkedPlats.length && !fallbackPlat) return toast('Pilih minimal satu platform untuk data KOL ini.')
+    const platforms = window.PortalSchema && typeof window.PortalSchema.normalizePlatforms === 'function'
+      ? window.PortalSchema.normalizePlatforms(checkedPlats.length ? checkedPlats : fallbackPlat, true, { mode: 'content' })
+      : (checkedPlats.length ? checkedPlats : [fallbackPlat || 'Instagram'])
+    const platform = platforms.join(', ')
     const profileLink = String((f.elements.profile_link && f.elements.profile_link.value) || '').trim()
     const contactNumber = String((f.elements.contact_number && f.elements.contact_number.value) || '').trim()
     const feeRaw = String((f.elements.fee && f.elements.fee.value) || '0').trim()
@@ -4302,6 +4339,7 @@ document.addEventListener('submit', (e) => {
       brand,
       kol_name: kolName,
       platform,
+      platforms,
       profile_link: profileLink,
       contact_number: contactNumber,
       fee,
